@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
 Date: Tue, 22 Dec 2026 11:38:42 +0100
-Subject: [PATCH 04/14] feat(ui): say what NORMAL keys do, and offer a
+Subject: [PATCH 04/16] feat(ui): say what NORMAL keys do, and offer a
  comment's actions on it
 
 

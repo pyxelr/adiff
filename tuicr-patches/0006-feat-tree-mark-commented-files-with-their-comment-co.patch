@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
 Date: Tue, 22 Dec 2026 00:56:38 +0100
-Subject: [PATCH 06/14] feat(tree): mark commented files with their comment
+Subject: [PATCH 06/16] feat(tree): mark commented files with their comment
  count
 
 

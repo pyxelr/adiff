@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
 Date: Tue, 22 Dec 2026 12:35:50 +0100
-Subject: [PATCH 14/14] feat(ui): answer the Confirm dialog by clicking [Y]es
+Subject: [PATCH 14/16] feat(ui): answer the Confirm dialog by clicking [Y]es
  or [N]o
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

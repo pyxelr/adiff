@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
 Date: Tue, 22 Dec 2026 00:45:24 +0100
-Subject: [PATCH 01/14] test(ui): NORMAL hints name the export key
+Subject: [PATCH 01/16] test(ui): NORMAL hints name the export key
 
 
 diff --git a/e2e/scenarios/ui/normal_hints_show_export.py b/e2e/scenarios/ui/normal_hints_show_export.py

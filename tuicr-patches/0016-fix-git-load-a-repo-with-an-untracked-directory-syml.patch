@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
+Date: Tue, 22 Dec 2026 22:57:15 +0100
+Subject: [PATCH 16/16] fix(git): load a repo with an untracked directory
+ symlink when core.symlinks is false
+
+With core.symlinks = false git treats every symlink as a plain file, and libgit2 failed the whole
+diff with "requested file is a directory" on one that points at a directory (wandb leaves
+latest-run behind this way). Read untracked content ourselves in that case, showing a link as its
+text like git diff does.
+
+diff --git a/src/vcs/git/diff.rs b/src/vcs/git/diff.rs
+index 8790833..68ca08d 100644
+--- a/src/vcs/git/diff.rs
++++ b/src/vcs/git/diff.rs
+@@ -38,9 +38,16 @@ fn get_working_tree_diff_once(
+         opts.show_untracked_content(true);
+         opts.recurse_untracked_dirs(true);
+     }
++    let untracked = untracked_paths_with_dir_link(repo, include_untracked);
++    if untracked.is_some() {
++        opts.show_untracked_content(false);
++    }
+ 
+     let diff = repo.diff_tree_to_workdir_with_index(head.as_ref(), Some(&mut opts))?;
+     let mut files = parse_diff(repo, diff, highlighter)?;
++    if let Some(paths) = &untracked {
++        fill_untracked_files(repo, &mut files, paths);
++    }
+     enhance_with_full_file_highlight(
+         &mut files,
+         highlighter,
+@@ -156,9 +163,16 @@ fn get_unstaged_diff_once(
+     opts.include_untracked(include_untracked);
+     opts.show_untracked_content(include_untracked);
+     opts.recurse_untracked_dirs(include_untracked);
++    let untracked = untracked_paths_with_dir_link(repo, include_untracked);
++    if untracked.is_some() {
++        opts.show_untracked_content(false);
++    }
+ 
+     let diff = repo.diff_index_to_workdir(Some(&index), Some(&mut opts))?;
+     let mut files = parse_diff(repo, diff, highlighter)?;
++    if let Some(paths) = &untracked {
++        fill_untracked_files(repo, &mut files, paths);
++    }
+     enhance_with_full_file_highlight(
+         &mut files,
+         highlighter,
+@@ -323,9 +337,16 @@ fn get_working_tree_with_commits_diff_once(
+     opts.include_untracked(include_untracked);
+     opts.show_untracked_content(include_untracked);
+     opts.recurse_untracked_dirs(include_untracked);
++    let untracked = untracked_paths_with_dir_link(repo, include_untracked);
++    if untracked.is_some() {
++        opts.show_untracked_content(false);
++    }
+ 
+     let diff = repo.diff_tree_to_workdir_with_index(old_tree.as_ref(), Some(&mut opts))?;
+     let mut files = parse_diff(repo, diff, highlighter)?;
++    if let Some(paths) = &untracked {
++        fill_untracked_files(repo, &mut files, paths);
++    }
+     enhance_with_full_file_highlight(
+         &mut files,
+         highlighter,
+@@ -339,6 +360,64 @@ fn get_working_tree_with_commits_diff_once(
+     Ok(files)
+ }
+ 
++/// The untracked paths of a repo with `core.symlinks = false` and an untracked symlink to a
++/// directory, else `None`.
++///
++/// Git then treats every symlink as a plain file, and libgit2 fails the whole diff with
++/// "requested file is a directory" when it reads one that points at a directory (tools like
++/// wandb leave `latest-run` behind this way). In that case libgit2 must not read untracked
++/// content at all, and `fill_untracked_files` reads it instead, showing a link as its text the
++/// way `git diff` does.
++fn untracked_paths_with_dir_link(
++    repo: &Repository,
++    include_untracked: bool,
++) -> Option<Vec<PathBuf>> {
++    let workdir = repo.workdir()?;
++    let symlinks_enabled = repo
++        .config()
++        .ok()
++        .and_then(|config| config.get_bool("core.symlinks").ok())
++        .unwrap_or(true);
++    if !include_untracked || symlinks_enabled {
++        return None;
++    }
++    let mut status_opts = git2::StatusOptions::new();
++    status_opts
++        .include_untracked(true)
++        .recurse_untracked_dirs(true)
++        .include_ignored(false);
++    let statuses = repo.statuses(Some(&mut status_opts)).ok()?;
++    let paths: Vec<PathBuf> = statuses
++        .iter()
++        .filter(|entry| entry.status().contains(git2::Status::WT_NEW))
++        .filter_map(|entry| entry.path().map(PathBuf::from))
++        .collect();
++    paths
++        .iter()
++        .any(|path| {
++            let full = workdir.join(path);
++            full.symlink_metadata().is_ok_and(|meta| meta.is_symlink()) && full.is_dir()
++        })
++        .then_some(paths)
++}
++
++/// Give the untracked `paths` their content (libgit2 was told not to read it).
++fn fill_untracked_files(repo: &Repository, files: &mut [DiffFile], paths: &[PathBuf]) {
++    let Some(workdir) = repo.workdir() else {
++        return;
++    };
++    for file in files.iter_mut() {
++        if paths.iter().any(|path| path == file.display_path())
++            && let Some(filled) = super::cli::build_untracked_diff_file(
++                file.display_path(),
++                &workdir.join(file.display_path()),
++            )
++        {
++            *file = filled;
++        }
++    }
++}
++
+ fn diff_options(comparison: WhitespaceComparison) -> DiffOptions {
+     let mut opts = DiffOptions::new();
+     opts.patience(true).indent_heuristic(true);

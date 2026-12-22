@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
 Date: Tue, 22 Dec 2026 10:43:26 +0100
-Subject: [PATCH 10/14] fix(ui): keep the key hints beside a status message,
+Subject: [PATCH 10/16] fix(ui): keep the key hints beside a status message,
  dismiss it with Esc
 
 

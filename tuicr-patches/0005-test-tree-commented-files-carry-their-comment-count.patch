@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
 Date: Tue, 22 Dec 2026 00:45:24 +0100
-Subject: [PATCH 05/14] test(tree): commented files carry their comment count
+Subject: [PATCH 05/16] test(tree): commented files carry their comment count
 
 
 diff --git a/e2e/scenarios/tree/comment_count_marks_files.py b/e2e/scenarios/tree/comment_count_marks_files.py

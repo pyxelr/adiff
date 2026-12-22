@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
+Date: Tue, 22 Dec 2026 22:57:15 +0100
+Subject: [PATCH 15/16] test(git): an untracked directory symlink loads when
+ core.symlinks is false
+
+
+diff --git a/e2e/scenarios/local/untracked_dir_symlink_without_core_symlinks.py b/e2e/scenarios/local/untracked_dir_symlink_without_core_symlinks.py
+new file mode 100644
+index 0000000..ec7a971
+--- /dev/null
++++ b/e2e/scenarios/local/untracked_dir_symlink_without_core_symlinks.py
+@@ -0,0 +1,22 @@
++#!/usr/bin/env python3
++# A repo with `core.symlinks = false` and an untracked symlink to a directory (what wandb leaves
++# behind as `wandb/latest-run`) opened with "Error: Git error: requested file is a directory": git
++# then treats the link as a plain file, and reading a directory as one failed the whole load. The
++# review must open, list the link as an added file whose content is the link text, and keep the
++# files around it.
++from e2e import Scenario, repos, scenario
++
++
++@scenario
++def main(s: Scenario) -> None:
++    repo = repos.git_repo(s.dir / "repo")
++    repos.git(repo, "config", "core.symlinks", "false")
++    repos.write(repo / "runs/run-1/files/config.yaml", "lr: 0.1\n")
++    (repo / "runs/latest-run").symlink_to("run-1")  # relative, so the link text is short
++    tui = s.start(cwd=repo)
++    tui.wait_for("Unstaged changes")
++    tui.keys("Enter")
++    tui.wait_for(r"untracked\.txt")
++    tui.expect(r"config\.yaml").expect(r"latest-run \[A\]")
++    tui.reject(r"requested file is a directory")
++    tui.quit()
+diff --git a/src/vcs/git/mod.rs b/src/vcs/git/mod.rs
+index 91c5585..595e010 100644
+--- a/src/vcs/git/mod.rs
++++ b/src/vcs/git/mod.rs
+@@ -980,6 +980,44 @@ mod tests {
+         }
+     }
+ 
++    #[cfg(unix)]
++    #[test]
++    fn untracked_directory_symlink_loads_when_core_symlinks_is_false() {
++        // git then treats every symlink as a plain file, and libgit2 failed the whole diff with
++        // "requested file is a directory" on one that points at a directory (wandb's latest-run)
++        let dir = tempdir().unwrap();
++        let root = dir.path();
++        setup_standard_repo(root);
++        run_git_command(root, &["config", "core.symlinks", "false"]).unwrap();
++        fs::create_dir_all(root.join("runs/run-1")).unwrap();
++        fs::write(root.join("runs/run-1/config.yaml"), "lr: 0.1\n").unwrap();
++        std::os::unix::fs::symlink("run-1", root.join("runs/latest-run")).unwrap();
++        let highlighter = SyntaxHighlighter::plain();
++        let backend = GitBackend::discover_from(
++            root,
++            GitBackendPreference::Libgit2,
++            VcsDiffOptions::default(),
++        )
++        .unwrap();
++        let unstaged = backend.get_unstaged_diff(&highlighter).unwrap();
++        let worktree = backend.get_working_tree_diff(&highlighter).unwrap();
++        for files in [unstaged, worktree] {
++            let paths: Vec<_> = files
++                .iter()
++                .map(|f| f.display_path().to_path_buf())
++                .collect();
++            assert!(
++                paths.contains(&PathBuf::from("runs/run-1/config.yaml")),
++                "{paths:?}"
++            );
++            let link = files
++                .iter()
++                .find(|f| f.display_path() == Path::new("runs/latest-run"))
++                .unwrap_or_else(|| panic!("link missing: {paths:?}"));
++            assert_eq!(link.hunks[0].lines[0].content, "run-1");
++        }
++    }
++
+     #[test]
+     fn untracked_option_matches_across_backends_and_worktree_views() {
+         let dir = tempdir().unwrap();
