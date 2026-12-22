@@ -31,16 +31,19 @@
 #   ADIFF_SCAN_ROOTS   more folders to scan, separated by ":"
 #   ADIFF_SCAN_DEPTH   how deep to look for repos below a folder that is not one (default 3)
 #   ADIFF_SCAN_TTL     seconds a scan is reused (default 15)
+#   ADIFF_COMMITTED_HOURS  list a repo whose recorded edits were then committed, for this many hours
+#                      after the last edit, showing the commits (default 24, 0: only uncommitted)
 #   ADIFF_TUICR        the tuicr command (default: the one that ships with adiff, else tuicr on PATH;
 #                      empty: show diffs in delta)
 #   ADIFF_REX          the rex command (default: rex on PATH, used when running inside Rex)
 #   ADIFF_SESSIONS     only offer (and scan the repos of) agents in these Rex sessions, separated by ":"
 
-version=0.1.0
+version=0.1.1
 
 dir=${ADIFF_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/adiff}
 reg=$dir/registry.tsv
 max_age_days=30
+committed_lookback=3600  # commits from this long before the last recorded edit still count as its work
 
 # the adiff checkout this script lives in, through any symlinks (lib/ holds the Rex glue)
 src=${BASH_SOURCE[0]}
@@ -174,7 +177,16 @@ hook_rows() {
   done <"$reg"
 }
 
-# rows: kind, target, edits, time, session, source (hook or scan), newest first; a repo both
+# committed_base <repo> <time of the last recorded edit>: the commit before the oldest one made
+# from an hour before that edit on, i.e. where the agent's committed work starts; nothing when
+# there is none (or it starts at the root commit)
+committed_base() {
+  local oldest
+  oldest=$(git -C "$1" log --since="@$(($2 - committed_lookback))" --format=%H 2>/dev/null | tail -1)
+  [ -n "$oldest" ] && git -C "$1" rev-parse -q --verify "$oldest^" 2>/dev/null
+}
+
+# rows: kind, target, edits, time, session, source (hook, scan or committed), newest first; a repo both
 # recorded and scanned is one row, with the hook's count and the later of the two times. No field
 # is ever empty ("-" stands in), since `read` with a tab IFS would merge an empty one away.
 rows() {
@@ -195,9 +207,22 @@ rows() {
   hooked=$(awk -F'\t' '$1 == "git" && !$7 { print $2 }' <<<"$all")
   [ -n "$hooked" ] &&
     dirty=$(tr '\n' '\0' <<<"$hooked" | xargs -0 -n 1 -P 8 "$root/bin/adiff" __scan-repo | cut -f2)
+  # A clean recorded repo whose last edit is recent still has the agent's commits to show.
+  local committed="" within=$((${ADIFF_COMMITTED_HOURS:-24} * 3600)) now r ts
+  now=$(date +%s)
+  if [ "$within" -gt 0 ]; then
+    while IFS=$'\t' read -r r ts; do
+      grep -qxF -- "$r" <<<"$dirty" && continue
+      [ $((now - ts)) -le "$within" ] && committed_base "$r" "$ts" >/dev/null && committed+=$r$'\n'
+    done < <(awk -F'\t' '$1 == "git" && !$7 { print $2 "\t" $4 }' <<<"$all")
+  fi
   # through the environment: macOS awk refuses a -v value that holds a newline
-  dirty=$dirty awk -F'\t' '
-    BEGIN { n = split(ENVIRON["dirty"], d, "\n"); for (i = 1; i <= n; i++) left[d[i]] = 1 }
+  dirty=$dirty committed=$committed awk -F'\t' -v OFS='\t' '
+    BEGIN {
+      n = split(ENVIRON["dirty"], d, "\n"); for (i = 1; i <= n; i++) left[d[i]] = 1
+      n = split(ENVIRON["committed"], c, "\n"); for (i = 1; i <= n; i++) done[c[i]] = 1
+    }
+    $1 == "git" && !$7 && !($2 in left) && ($2 in done) { $6 = "committed"; print; next }
     $1 != "git" || $7 || ($2 in left)
   ' <<<"$all" | cut -f1-6 | sort -t$'\t' -k4,4nr
 }
@@ -207,7 +232,7 @@ fmt() {
     t = $2; if (index(t, home) == 1) t = "~" substr(t, length(home) + 1)
     a = now - $4; if (a < 0) a = 0
     u = a < 3600 ? int(a / 60) "m" : (a < 86400 ? int(a / 3600) "h" : int(a / 86400) "d")
-    what = $6 == "scan" ? "uncommitted" : $3 " " ($3 == 1 ? "edit" : "edits")
+    what = $6 == "scan" ? "uncommitted" : ($6 == "committed" ? "committed" : $3 " " ($3 == 1 ? "edit" : "edits"))
     who = $6 == "scan" ? "scan" : substr($5, 1, 8)
     printf "%s\t%s\t%-5s %-56s %-11s %4s ago  %s\n", $1, $2, ($1 == "git" ? "repo" : "note"), t, what, u, who
   }'
@@ -374,6 +399,24 @@ git_changes() {
   return $rc
 }
 
+# show_commits <repo>: a clean repo the agent worked in, shown as the commits made since its last
+# recorded edit (see committed_base), or a note that there is nothing to show
+show_commits() {
+  local r=$1 ts base
+  ts=$(awk -F'\t' -v r="$r" '$1 == "git" && $2 == r { print $4 }' "$reg" 2>/dev/null | tail -1)
+  if [ -n "$ts" ] && [ "${ADIFF_COMMITTED_HOURS:-24}" -gt 0 ] &&
+    [ $(($(date +%s) - ts)) -le $((${ADIFF_COMMITTED_HOURS:-24} * 3600)) ] &&
+    base=$(committed_base "$r" "$ts"); then
+    if [ -n "$(tuicr_bin)" ]; then
+      review "Commits: $r (since ${base:0:7})" "$r" -r "$base..HEAD"
+    else
+      { echo "committed changes in $r since ${base:0:7}"; git -C "$r" --no-pager diff "$base" HEAD --no-ext-diff --no-color; } | page
+    fi
+    return 0
+  fi
+  echo "adiff: $r has no uncommitted changes"
+}
+
 # show_repo <repo>: the uncommitted changes, staged or not, new files included
 show_repo() {
   local r=$1 viewer out
@@ -382,7 +425,10 @@ show_repo() {
     "${viewer[@]}" "$r"
     return
   fi
-  [ -n "$(git -C "$r" status --porcelain 2>/dev/null)" ] || { echo "adiff: $r has no uncommitted changes"; return 0; }
+  if [ -z "$(git -C "$r" status --porcelain 2>/dev/null)" ]; then
+    show_commits "$r"
+    return
+  fi
   if [ -n "$(tuicr_bin)" ]; then
     review "Worktree: $r" "$r" -w
   else

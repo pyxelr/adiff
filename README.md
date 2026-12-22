@@ -21,7 +21,7 @@ flowchart LR
 
 ## What it does
 
-- **Opens the latest change, from any folder.** No `cd` first: `adiff` finds the most recent change across every repo an agent works in and opens it in [tuicr](https://tuicr.dev). A git repo shows its uncommitted changes, staged or not, new files included. `adiff 2` opens the second most recent, `adiff -l` picks from a list with [fzf](https://github.com/junegunn/fzf), and `adiff --list` prints them.
+- **Opens the latest change, from any folder.** No `cd` first: `adiff` finds the most recent change across every repo an agent works in and opens it in [tuicr](https://tuicr.dev). A git repo shows its uncommitted changes, staged or not, new files included. If the agent already committed them, adiff shows those commits instead (for a day after its last edit, see `ADIFF_COMMITTED_HOURS`). `adiff 2` opens the second most recent, `adiff -l` picks from a list with [fzf](https://github.com/junegunn/fzf), and `adiff --list` prints them.
 - **Covers files outside git.** For a note or config that no repo tracks, the Claude Code hook saves the file before the agent edits it, so you still get a diff. It also keeps a version per prompt.
 - **Sends your comments straight to the agent.** Comment on any line (`c`, then Enter) and export with `y`. You pick the agent, and the review lands in its input without pressing Enter, so you can add to it before you send. Esc keeps the review in a file instead, and `:q` leaves tuicr without sending anything.
 - **Starts clean each time.** Once a review is sent, adiff clears its comments in tuicr, keeping the files you marked reviewed. A review you don't send waits in a file for `adiff send`.
@@ -146,6 +146,7 @@ A send is refused, unless you add `--force` to `adiff send`:
 | `ADIFF_SCAN_ROOTS` | | more folders to scan, separated by `:` |
 | `ADIFF_SCAN_DEPTH` | `3` | how deep to look for repos below a folder that is not one |
 | `ADIFF_SCAN_TTL` | `15` | seconds a scan is reused |
+| `ADIFF_COMMITTED_HOURS` | `24` | how long after an agent's last recorded edit its commits are still listed (and opened) once the repo is clean; `0` lists only uncommitted changes |
 | `ADIFF_REX` | `rex` on `PATH` | the rex command |
 | `ADIFF_SESSIONS` | every session | only offer agents in these Rex sessions, separated by `:`, and only scan their repos (for example to keep work and personal sessions apart). The palette action always offers every session |
 

@@ -72,16 +72,33 @@ printf 'changed by a script\n' >"$tmp/work/beta/a.txt"
 hook_event PostToolUse s1 Bash "" "$tmp/work/beta"
 out=$(ADIFF_SCAN=0 "$adiff" --list)
 has "a repo a Bash command changed is listed" "/work/beta" "$out"
-repo "$tmp/work/gamma"
+GIT_COMMITTER_DATE="@$(($(date +%s) - 604800)) +0000" repo "$tmp/work/gamma"  # an older history the agent built on
 printf 'one\nlater\n' >"$tmp/work/gamma/a.txt"
 hook_event PostToolUse s1 Edit "$tmp/work/gamma/a.txt" "$tmp/work/gamma"
 git -C "$tmp/work/gamma" commit -qam "the agent commits its work"
 out=$(ADIFF_SCAN=0 "$adiff" --list)
-lacks "a repo whose recorded edits are all committed is not listed" "/work/gamma" "$out"
+out=$(ADIFF_SCAN=0 ADIFF_COMMITTED_HOURS=0 "$adiff" --list)
+lacks "a repo whose recorded edits are all committed is not listed when committed changes are off" "/work/gamma" "$out"
+out=$(ADIFF_SCAN=0 "$adiff" --list)
+has "a repo whose recorded edits were committed is listed" "/work/gamma" "$out"
+has "(as committed)" "committed" "$(grep /work/gamma <<<"$out")"
 has "(the others still are)" "/work/beta" "$out"
+out=$(ADIFF_SCAN=0 "$adiff" 1 2>&1)
+has "adiff opens the commits made since the agent's edit" "committed changes in" "$out"
+has "(with what they changed)" "later" "$out"
+lacks "(and does not say it has nothing to show)" "no uncommitted changes" "$out"
+# an edit recorded two days ago is past the default day: not listed
+old=$(($(date +%s) - 172800))
+awk -F'\t' -v OFS='\t' -v t="$old" '$2 ~ /\/work\/gamma$/ { $4 = t } { print }' "$ADIFF_DIR/registry.tsv" >"$ADIFF_DIR/registry.new" && mv "$ADIFF_DIR/registry.new" "$ADIFF_DIR/registry.tsv"
+out=$(ADIFF_SCAN=0 "$adiff" --list)
+lacks "committed changes recorded more than a day ago are not listed" "/work/gamma" "$out"
+out=$(ADIFF_SCAN=0 ADIFF_COMMITTED_HOURS=72 "$adiff" --list)
+has "ADIFF_COMMITTED_HOURS widens that" "/work/gamma" "$out"
+GIT_COMMITTER_DATE="@$((old - 7200)) +0000" git -C "$tmp/work/gamma" commit -q --amend --no-edit --date="@$((old - 7200)) +0000" >/dev/null 2>&1
+out=$(ADIFF_SCAN=0 ADIFF_COMMITTED_HOURS=72 "$adiff" --list)
+lacks "a commit from long before the agent's edit is not the agent's work" "/work/gamma" "$out"
 out=$(ADIFF_SCAN=0 "$adiff" 2>&1)
-lacks "adiff opens a change that is left, not the committed repo" "no uncommitted changes" "$out"
-has "(it shows that change)" "a.txt" "$out"
+has "adiff opens the change that is left" "a.txt" "$out"
 
 echo "repos with uncommitted changes, found without a hook"
 repo "$tmp/scan/one/dirty"
