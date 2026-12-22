@@ -1,0 +1,212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
+Date: Tue, 22 Dec 2026 10:43:26 +0100
+Subject: [PATCH 10/14] fix(ui): keep the key hints beside a status message,
+ dismiss it with Esc
+
+
+diff --git a/docs/KEYBINDINGS.md b/docs/KEYBINDINGS.md
+index beb9290..f14962f 100644
+--- a/docs/KEYBINDINGS.md
++++ b/docs/KEYBINDINGS.md
+@@ -25,7 +25,7 @@ Rebind any key under `[keys]` in the same file; see [Keys](CONFIG.md#keys).
+ | `m` / `M` | Jump to next / previous comment |
+ | `/` | Search within diff (case-insensitive regex); matches on diff content are highlighted and the status bar shows the `[current/total]` position (headers, comments, and PR info are searchable but not highlighted) |
+ | `n` / `N` | Next / previous search match (wraps around) |
+-| `Esc` | Clear search-match highlighting; the pattern is kept so `n` / `N` still work |
++| `Esc` | Clear search-match highlighting (the pattern is kept so `n` / `N` still work) and dismiss a status message; an error stays for `:messages` |
+ | `Enter` | Expand or collapse hidden context between hunks |
+ | `Shift-Enter` | Expand the whole gap at the cursor at once (or collapse it) |
+ | `zt` | Scroll cursor to top of screen |
+diff --git a/src/app/modes.rs b/src/app/modes.rs
+index 985aea7..c9b51e8 100644
+--- a/src/app/modes.rs
++++ b/src/app/modes.rs
+@@ -53,6 +53,18 @@ impl App {
+         });
+     }
+ 
++    /// Drops an info or warning message, as Esc does in the diff. An error
++    /// stays, since `:messages` shows its details.
++    pub fn dismiss_message(&mut self) {
++        if self
++            .message
++            .as_ref()
++            .is_some_and(|message| message.message_type != MessageType::Error)
++        {
++            self.message = None;
++        }
++    }
++
+     /// Returns `true` if a message was cleared so the main loop can
+     /// schedule a redraw.
+     pub fn clear_expired_message(&mut self) -> bool {
+diff --git a/src/handler.rs b/src/handler.rs
+index 388cb66..903b5be 100644
+--- a/src/handler.rs
++++ b/src/handler.rs
+@@ -1913,6 +1913,7 @@ pub fn handle_commit_selector_action(app: &mut App, action: Action) {
+         // also returns focus to the diff.
+         Action::ClearSearchHighlight => {
+             app.clear_search_highlight();
++            app.dismiss_message();
+             app.focused_panel = FocusedPanel::Diff;
+         }
+         _ => handle_shared_normal_action(app, action),
+@@ -2369,7 +2370,10 @@ fn handle_shared_normal_action(app: &mut App, action: Action) {
+         Action::SearchPrev => {
+             app.search_prev_in_diff();
+         }
+-        Action::ClearSearchHighlight => app.clear_search_highlight(),
++        Action::ClearSearchHighlight => {
++            app.clear_search_highlight();
++            app.dismiss_message();
++        }
+         Action::EnterVisualMode => {
+             if app.get_line_at_cursor().is_some() {
+                 app.enter_visual_mode_at_cursor();
+diff --git a/src/ui/help_popup.rs b/src/ui/help_popup.rs
+index c12e828..27389f0 100644
+--- a/src/ui/help_popup.rs
++++ b/src/ui/help_popup.rs
+@@ -326,7 +326,7 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
+                 keys(K::Diff, &[A::ClearSearchHighlight]),
+                 Style::default().add_modifier(Modifier::BOLD),
+             ),
+-            Span::raw("Clear search highlighting"),
++            Span::raw("Clear search highlighting, dismiss the status message"),
+         ]),
+         Line::from(vec![
+             Span::styled(
+diff --git a/src/ui/status_bar.rs b/src/ui/status_bar.rs
+index 7c4055a..099e53e 100644
+--- a/src/ui/status_bar.rs
++++ b/src/ui/status_bar.rs
+@@ -447,7 +447,8 @@ pub fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
+     let theme = &app.theme;
+ 
+     // In command/search mode, show the input on the left (vim-style)
+-    let left_spans = if matches!(app.input_mode, InputMode::Command | InputMode::Search) {
++    let typing = matches!(app.input_mode, InputMode::Command | InputMode::Search);
++    let mut left_spans = if typing {
+         let prefix = if app.input_mode == InputMode::Command {
+             ":"
+         } else {
+@@ -500,9 +501,7 @@ pub fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
+ 
+         let mode_span = Span::styled(mode_str, styles::mode_style(theme));
+ 
+-        let hints: Cow<'static, str> = if app.message.is_some() {
+-            Cow::Borrowed("")
+-        } else if app.file_tree_prompt_editing() {
++        let hints: Cow<'static, str> = if app.file_tree_prompt_editing() {
+             // File-tree prompts are a sub-state of Normal, so the mode chip
+             // still reads NORMAL; the hint is what tells the user Enter/Esc
+             // are the way out.
+@@ -616,6 +615,9 @@ pub fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
+         (Span::raw(""), 0)
+     };
+     let total_width = area.width as usize;
++    if !typing {
++        fit_hints(&mut left_spans, right_width, total_width);
++    }
+     let spans = build_right_aligned_spans(left_spans, right_span, right_width, total_width);
+ 
+     let line = Line::from(spans);
+@@ -627,6 +629,43 @@ pub fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
+     frame.render_widget(status, area);
+ }
+ 
++/// Cuts the key hints (the span after the mode chip) back so they end a
++/// column before the right-aligned slot (a message, a spinner, `modified`)
++/// instead of running into it or pushing it off the bar.
++fn fit_hints(spans: &mut [Span<'_>], right_width: usize, total_width: usize) {
++    let Some(hints) = spans.get(1) else {
++        return;
++    };
++    let others: usize = spans
++        .iter()
++        .enumerate()
++        .filter(|(i, _)| *i != 1)
++        .map(|(_, span)| span.content.width())
++        .sum();
++    let gap = usize::from(right_width > 0);
++    let room = total_width.saturating_sub(others + right_width + gap);
++    if hints.content.width() > room {
++        spans[1].content = fit_hint_line(&hints.content, room).into();
++    }
++}
++
++/// `hints` cut back a whole hint at a time to `max_width` cells, with ` …`
++/// marking that some were left out; empty when not even one fits.
++fn fit_hint_line(hints: &str, max_width: usize) -> String {
++    if hints.width() <= max_width {
++        return hints.to_string();
++    }
++    let mut items: Vec<&str> = hints.split(" \u{00b7} ").collect();
++    while items.len() > 1 {
++        items.pop();
++        let line = format!("{} \u{2026}", items.join(" \u{00b7} "));
++        if line.width() <= max_width {
++            return line;
++        }
++    }
++    String::new()
++}
++
+ pub fn render_command_completion_popup(frame: &mut Frame, app: &App, status_area: Rect) {
+     if app.input_mode != InputMode::Command {
+         return;
+@@ -1294,6 +1333,52 @@ mod header_snapshot_tests {
+         assert!(title.ends_with('\u{2026}'));
+     }
+ 
++    #[test]
++    fn should_cut_hints_back_a_whole_hint_at_a_time() {
++        let hints = "   j/k scroll · {/} file · c comment · ? help";
++        assert_eq!(super::fit_hint_line(hints, 80), hints, "fits as is");
++        assert_eq!(
++            super::fit_hint_line(hints, 38),
++            "   j/k scroll · {/} file · c comment …"
++        );
++        assert_eq!(super::fit_hint_line(hints, 20), "   j/k scroll …");
++        assert_eq!(
++            super::fit_hint_line(hints, 10),
++            "",
++            "not even one hint fits"
++        );
++    }
++
++    #[test]
++    fn should_keep_the_hints_beside_a_message() {
++        let mut app = build_local_app(DiffSource::WorkingTree, "abc");
++        app.set_message("No comments");
++        let buffer = draw_app(&mut app, 120, 24);
++        let bar = row_text(&buffer, 23);
++        assert!(bar.contains("j/k scroll"), "{bar:?}");
++        assert!(bar.trim_end().ends_with("No comments"), "{bar:?}");
++        let narrow = row_text(&draw_app(&mut app, 60, 24), 23);
++        assert!(narrow.trim_end().ends_with("No comments"), "{narrow:?}");
++        assert!(
++            narrow.contains(" … "),
++            "the hints are cut short: {narrow:?}"
++        );
++    }
++
++    #[test]
++    fn should_dismiss_info_and_warning_messages_but_keep_errors() {
++        let mut app = build_local_app(DiffSource::WorkingTree, "abc");
++        app.set_message("info");
++        app.dismiss_message();
++        assert!(app.message.is_none());
++        app.set_warning("warning");
++        app.dismiss_message();
++        assert!(app.message.is_none());
++        app.set_error("error");
++        app.dismiss_message();
++        assert!(app.message.is_some(), "an error stays for :messages");
++    }
++
+     #[test]
+     fn should_hint_the_default_keys() {
+         use crate::input::KeyContext as K;

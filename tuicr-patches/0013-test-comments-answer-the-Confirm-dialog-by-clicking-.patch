@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
+Date: Tue, 22 Dec 2026 12:30:48 +0100
+Subject: [PATCH 13/14] test(comments): answer the Confirm dialog by clicking
+ [Y]es or [N]o
+
+
+diff --git a/e2e/scenarios/comments/mouse_confirm_buttons.py b/e2e/scenarios/comments/mouse_confirm_buttons.py
+new file mode 100644
+index 0000000..1a2cf52
+--- /dev/null
++++ b/e2e/scenarios/comments/mouse_confirm_buttons.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python3
++# The Confirm dialog's [Y]es and [N]o answer it by mouse: after clicking a comment's ✕, clicking [N]o keeps the
++# comment and clicking [Y]es deletes it, without reaching for the keyboard.
++import re
++
++from e2e import Scenario, Tui, because, scenario
++
++
++def at(tui: Tui, pattern: str) -> tuple[int, int]:
++    """1-based (col, row) of `pattern`'s first match on screen, or of its first group when it has one."""
++    for row, line in enumerate(tui.screen().split("\n"), start=1):
++        if m := re.search(pattern, line):
++            return m.start(m.lastindex or 0) + 1, row
++    raise AssertionError(f"no /{pattern}/ on screen\n{tui.screen()}")
++
++
++@scenario
++def main(s: Scenario) -> None:
++    tui = s.diff()
++    tui.cursor_on("second line")
++    tui.keys("c").wait_for("^ COMMENT ")
++    tui.type("click to answer").keys("Enter")
++    tui.wait_saved_comment("click to answer")
++
++    tui.click(*at(tui, r"─ (✕)")).wait_for(r"Delete this comment\?")
++    tui.click(*at(tui, r"\[(N)\]o"))
++    with because("clicking [N]o did not close the Confirm dialog"):
++        tui.wait_gone(r"Delete this comment\?")
++    tui.expect("click to answer")  # No kept the comment
++
++    tui.click(*at(tui, r"─ (✕)")).wait_for(r"Delete this comment\?")
++    tui.click(*at(tui, r"\[Y\](e)s"))
++    with because("clicking [Y]es did not delete the comment"):
++        tui.wait_gone(r"click to answer")
++    tui.save()
++    assert s.session_comments() == [], f"the comment is still in the session: {s.session_comments()}"
++    tui.quit()

@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
+Date: Tue, 22 Dec 2026 09:54:08 +0100
+Subject: [PATCH 09/14] test(ui): hints stay beside a status message, Esc
+ dismisses it
+
+
+diff --git a/e2e/scenarios/ui/hints_stay_beside_messages.py b/e2e/scenarios/ui/hints_stay_beside_messages.py
+new file mode 100644
+index 0000000..201b60b
+--- /dev/null
++++ b/e2e/scenarios/ui/hints_stay_beside_messages.py
+@@ -0,0 +1,19 @@
++#!/usr/bin/env python3
++# A status message shows at the right of the bar without blanking the key hints beside it (they are cut short with
++# `…` only where they would run into it), and Esc dismisses an info message instead of leaving it up until it times
++# out.
++from e2e import Scenario, because, scenario
++
++
++@scenario
++def main(s: Scenario) -> None:
++    tui = s.diff()
++    tui.wait_for(r"NORMAL\s+j/k scroll · ")
++    tui.keys("m").wait_for(r"No comments\s*$")
++    with because("a status message blanked the key hints"):
++        tui.check(r"NORMAL\s+j/k scroll · .*· .* No comments\s*$", "the hints are gone")
++    tui.keys("Escape")
++    with because("Esc did not dismiss the info message"):
++        tui.wait_gone(r"No comments\s*$", timeout=1.5)
++    tui.expect(r"NORMAL\s+j/k scroll · ")
++    tui.quit()

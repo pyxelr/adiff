@@ -1,0 +1,395 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
+Date: Tue, 22 Dec 2026 01:07:58 +0100
+Subject: [PATCH 08/14] feat(help): find a key in help search
+
+
+diff --git a/docs/KEYBINDINGS.md b/docs/KEYBINDINGS.md
+index 60c229a..beb9290 100644
+--- a/docs/KEYBINDINGS.md
++++ b/docs/KEYBINDINGS.md
+@@ -67,7 +67,7 @@ pattern drives navigation and highlighting in both diff layouts; side-by-side
+ columns are matched independently. Zero-width matches (such as `^`) are navigable
+ but have no characters to highlight. An invalid expression reports an error
+ without moving the cursor or replacing the previous valid search; `n` / `N` can
+-still repeat that search. File-tree and help `/` searches remain text searches.
++still repeat that search. File-tree and help `/` searches are not regular expressions.
+ 
+ ## Help
+ 
+@@ -75,7 +75,7 @@ Press `?` to open help.
+ 
+ | Key | Action |
+ |-----|--------|
+-| `/` | Search within help (case-insensitive) |
++| `/` | Search within help: a key (`y`, `Ctrl-e`, `;f`) finds the rows bound to it, case-sensitively; anything else searches the text, case-insensitively |
+ | `n` / `N` | Next / previous help search match |
+ | `j` / `k` | Scroll down / up |
+ | `h` / `l` | Pan left / right |
+diff --git a/e2e/scenarios/help/search_by_key.py b/e2e/scenarios/help/search_by_key.py
+index 50f6e41..af4d5ca 100644
+--- a/e2e/scenarios/help/search_by_key.py
++++ b/e2e/scenarios/help/search_by_key.py
+@@ -10,11 +10,13 @@ TITLE = r"Help \(j/k scroll, h/l pan, / search\)"
+ def main(s: Scenario) -> None:
+     tui = s.diff()
+     tui.keys("?").wait_for(TITLE)
+-    # the export row sits below the fold, and "y" is in countless words above it
++    # the y rows sit below the fold, and "y" is in countless words above them
+     tui.reject(r"Yank: mouse selection")
+     tui.keys("/").type("y").keys("Enter")
+-    with because("searching help for the key y did not jump to the row bound to y"):
+-        tui.wait_for(r"│\s+y\s+Yank: mouse selection")
++    with because("searching help for the key y did not jump to the first row bound to y"):
++        tui.wait_for(r"│\s+y/Y/Enter\s+Confirm: submit")
++    with because("n did not step on to the next row bound to y"):
++        tui.keys("n").wait_for(r"│\s+y\s+Yank: mouse selection")
+     # a query that is no key searches the text, case-insensitively, as before
+     tui.keys("/").type("toggle this help").keys("Enter")
+     tui.wait_for(r"Toggle this help")
+diff --git a/src/app/mod.rs b/src/app/mod.rs
+index 7189be3..0dfebf3 100644
+--- a/src/app/mod.rs
++++ b/src/app/mod.rs
+@@ -2147,6 +2147,9 @@ pub struct HelpState {
+     pub total_lines: usize,    // Set during render
+     pub max_line_width: usize, // Set during render
+     pub(crate) searchable_lines: Vec<String>,
++    /// The keys each help line is bound to (empty for headings and prose),
++    /// so a search can find a key as well as text. Set during render.
++    pub(crate) searchable_keys: Vec<Vec<String>>,
+     pub(crate) last_search_pattern: Option<String>,
+     pub(crate) current_match_line: Option<usize>,
+ }
+diff --git a/src/app/search.rs b/src/app/search.rs
+index d9616b5..735152b 100644
+--- a/src/app/search.rs
++++ b/src/app/search.rs
+@@ -2,22 +2,19 @@ use super::*;
+ use crate::ui::text_utils::SearchPattern;
+ use std::borrow::Cow;
+ 
++/// The first line at or after (`forward`) / before `start_idx` that `matches`,
++/// skipping `start_idx` itself unless `include_current`.
+ fn find_search_match(
+     total_lines: usize,
+     start_idx: usize,
+     forward: bool,
+     include_current: bool,
+-    pattern: &str,
+-    mut line_text: impl FnMut(usize) -> Option<String>,
++    mut matches: impl FnMut(usize) -> bool,
+ ) -> Option<usize> {
+     if total_lines == 0 {
+         return None;
+     }
+ 
+-    let normalized_pattern = pattern.to_lowercase();
+-    let mut matches = |line_idx| {
+-        line_text(line_idx).is_some_and(|text| text.to_lowercase().contains(&normalized_pattern))
+-    };
+     let start_idx = start_idx.min(total_lines - 1);
+     if forward {
+         let first = if include_current {
+@@ -37,15 +34,31 @@ fn find_search_match(
+ }
+ 
+ impl HelpState {
++    /// Moves to the next (`forward`) or previous help line matching
++    /// `pattern`. A pattern that is exactly a key some row is bound to
++    /// (`y`, `?`, `<leader>f` as displayed) finds the rows bound to it,
++    /// case-sensitively, since `y` and `Y` are different keys; any other
++    /// pattern finds the rows whose text contains it, ignoring case.
+     fn search(&mut self, pattern: &str, forward: bool, include_current: bool) -> bool {
+         let start_idx = self.current_match_line.unwrap_or(self.scroll_offset);
++        let key = pattern.trim();
++        let has_key = |keys: &Vec<String>| keys.iter().any(|k| k == key);
++        let by_key = self.searchable_keys.iter().any(has_key);
++        let needle = pattern.to_lowercase();
+         let Some(line) = find_search_match(
+             self.searchable_lines.len(),
+             start_idx,
+             forward,
+             include_current,
+-            pattern,
+-            |line_idx| self.searchable_lines.get(line_idx).cloned(),
++            |line_idx| {
++                if by_key {
++                    self.searchable_keys.get(line_idx).is_some_and(has_key)
++                } else {
++                    self.searchable_lines
++                        .get(line_idx)
++                        .is_some_and(|text| text.to_lowercase().contains(&needle))
++                }
++            },
+         ) else {
+             return false;
+         };
+@@ -469,6 +482,68 @@ mod tests {
+         }
+     }
+ 
++    fn keyed_help_state() -> HelpState {
++        let rows: [(&str, &[&str]); 6] = [
++            ("Navigation", &[]),
++            ("  j/k       Scroll down/up", &["j", "k"]),
++            ("  y         Yank: review to clipboard", &["y"]),
++            ("  Y         Yank the file path", &["Y"]),
++            ("  y/Y/Enter Confirm: submit", &["y", "Y", "Enter"]),
++            ("  ?/q/Esc   Toggle this help", &["?", "q", "Esc"]),
++        ];
++        HelpState {
++            viewport_height: 5,
++            searchable_lines: rows.iter().map(|(text, _)| text.to_string()).collect(),
++            searchable_keys: rows
++                .iter()
++                .map(|(_, keys)| keys.iter().map(|key| key.to_string()).collect())
++                .collect(),
++            ..HelpState::default()
++        }
++    }
++
++    #[test]
++    fn should_find_the_rows_bound_to_a_key_and_step_through_them() {
++        let mut state = keyed_help_state();
++
++        assert!(state.search("y", true, true));
++        assert_eq!(
++            state.current_match_line,
++            Some(2),
++            "not the first word with a y"
++        );
++        assert!(state.search("y", true, false));
++        assert_eq!(state.current_match_line, Some(4));
++        assert!(
++            !state.search("y", true, false),
++            "no row past the last y row"
++        );
++        assert!(state.search("y", false, false));
++        assert_eq!(state.current_match_line, Some(2));
++    }
++
++    #[test]
++    fn should_tell_a_key_from_its_other_case() {
++        let mut state = keyed_help_state();
++
++        assert!(state.search("Y", true, true));
++        assert_eq!(state.current_match_line, Some(3));
++    }
++
++    #[test]
++    fn should_search_the_text_when_the_pattern_is_no_key() {
++        let mut state = keyed_help_state();
++
++        assert!(state.search("TOGGLE", true, true));
++        assert_eq!(state.current_match_line, Some(5));
++        state.current_match_line = None;
++        assert!(
++            state.search("j/k", true, true),
++            "two keys together are text"
++        );
++        assert_eq!(state.current_match_line, Some(1));
++    }
++
+     #[test]
+     fn should_find_help_text_case_insensitively_and_center_it_in_the_viewport() {
+         let mut state = help_state();
+diff --git a/src/input/keymap.rs b/src/input/keymap.rs
+index 26b7126..b095a5a 100644
+--- a/src/input/keymap.rs
++++ b/src/input/keymap.rs
+@@ -628,13 +628,7 @@ impl Keymap {
+         actions: &[Action],
+         leader: char,
+     ) -> Option<String> {
+-        let mut parts: Vec<String> = match actions {
+-            [action] => self.labels_of(context, action, leader),
+-            _ => actions
+-                .iter()
+-                .filter_map(|action| self.first_key(context, action, leader))
+-                .collect(),
+-        };
++        let mut parts = self.label_keys(context, actions, leader);
+         if parts.is_empty() {
+             return None;
+         }
+@@ -648,6 +642,18 @@ impl Keymap {
+         Some(parts.join("/"))
+     }
+ 
++    /// The keys [`Keymap::label`] lists, each in full: `Ctrl-d`, `Ctrl-u`
++    /// where the label shortens them to `Ctrl-d/u`.
++    pub fn label_keys(&self, context: KeyContext, actions: &[Action], leader: char) -> Vec<String> {
++        match actions {
++            [action] => self.labels_of(context, action, leader),
++            _ => actions
++                .iter()
++                .filter_map(|action| self.first_key(context, action, leader))
++                .collect(),
++        }
++    }
++
+     /// The first key [`Keymap::label`] lists for `action`, if one is bound.
+     pub fn first_key(&self, context: KeyContext, action: &Action, leader: char) -> Option<String> {
+         self.labels_of(context, action, leader).into_iter().next()
+@@ -742,6 +748,17 @@ mod tests {
+         last
+     }
+ 
++    #[test]
++    fn should_list_label_keys_in_full_where_the_label_shortens_them() {
++        let keymap = Keymap::build(';', &[]).0;
++        let actions = [A::HalfPageDown, A::HalfPageUp];
++        assert_eq!(keymap.label(K::Diff, &actions, ';'), "Ctrl-d/u");
++        assert_eq!(
++            keymap.label_keys(K::Diff, &actions, ';'),
++            ["Ctrl-d", "Ctrl-u"]
++        );
++    }
++
+     #[test]
+     fn should_use_semicolon_as_the_default_leader() {
+         assert_eq!(DEFAULT_LEADER_KEY, ';');
+diff --git a/src/ui/help_popup.rs b/src/ui/help_popup.rs
+index 06f8e37..c12e828 100644
+--- a/src/ui/help_popup.rs
++++ b/src/ui/help_popup.rs
+@@ -6,6 +6,8 @@ use ratatui::{
+     text::{Line, Span},
+     widgets::{Block, Borders, Clear, Paragraph, Wrap},
+ };
++use std::cell::RefCell;
++use std::collections::HashMap;
+ use unicode_width::UnicodeWidthStr;
+ 
+ use crate::app::App;
+@@ -107,6 +109,36 @@ fn key_column(keys: &str) -> String {
+     format!("  {keys}{}", " ".repeat(padding))
+ }
+ 
++/// The keys a help row is bound to: those its key column (the bold first
++/// span of a row that goes on to a description) was built from, else read
++/// from the column's text for the rows written by hand. Read from text,
++/// `{/}` gives `{` and `}`, a lone `/` stays `/`, and `{N}G` gives `{N}G`
++/// and `G`. Headings and prose rows have no keys.
++fn row_keys(line: &Line, keys_by_column: &HashMap<String, Vec<String>>) -> Vec<String> {
++    let [first, _, ..] = line.spans.as_slice() else {
++        return Vec::new();
++    };
++    let modifier = first.style.add_modifier;
++    if !modifier.contains(Modifier::BOLD) || modifier.contains(Modifier::UNDERLINED) {
++        return Vec::new();
++    }
++    if let Some(keys) = keys_by_column.get(first.content.as_ref()) {
++        return keys.clone();
++    }
++    let cell = first.content.trim();
++    if cell == "/" {
++        return vec![cell.to_string()];
++    }
++    let mut keys = Vec::new();
++    for key in cell.split('/').filter(|key| !key.is_empty()) {
++        keys.push(key.to_string());
++        if let Some(bare) = key.strip_prefix("{N}").filter(|bare| !bare.is_empty()) {
++            keys.push(bare.to_string());
++        }
++    }
++    keys
++}
++
+ const COMMENT_MODE_KEY_WIDTH: usize = "Shift-Enter/Alt-Enter/Ctrl-J".len();
+ 
+ fn comment_mode_row(key: &str, description: &str) -> Line<'static> {
+@@ -164,7 +196,17 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
+     } else {
+         go_to_bottom
+     };
+-    let keys = |context: K, actions: &[A]| key_column(&label(context, actions));
++    // Each key column built from the keymap, with the keys it shows in full,
++    // so help search can find a key the label shortens (`Ctrl-e/y`).
++    let keys_by_column = RefCell::new(HashMap::<String, Vec<String>>::new());
++    let keys = |context: K, actions: &[A]| {
++        let column = key_column(&label(context, actions));
++        keys_by_column.borrow_mut().insert(
++            column.clone(),
++            app.keymap.label_keys(context, actions, app.leader_key),
++        );
++        column
++    };
+     let help_text = vec![
+         Line::from(Span::styled(
+             "Navigation",
+@@ -1256,7 +1298,9 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
+                 keys(K::Help, &[A::EnterSearchMode]),
+                 Style::default().add_modifier(Modifier::BOLD),
+             ),
+-            Span::raw("Search within this help (case-insensitive)"),
++            Span::raw(
++                "Search within this help: a key finds its rows, other text is case-insensitive",
++            ),
+         ]),
+         Line::from(vec![
+             Span::styled(
+@@ -1292,6 +1336,11 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
+                 .collect()
+         })
+         .collect();
++    let keys_by_column = keys_by_column.into_inner();
++    app.help_state.searchable_keys = help_text
++        .iter()
++        .map(|line| row_keys(line, &keys_by_column))
++        .collect();
+ 
+     // A resize can grow the viewport past the old offset; clamp so the
+     // popup doesn't end in a blank tail.
+@@ -1526,6 +1575,11 @@ mod tests {
+ 
+     /// The help text rendered with `bindings` over the default keys.
+     fn help_lines(bindings: &[crate::input::Binding]) -> Vec<String> {
++        rendered_help(bindings).searchable_lines
++    }
++
++    /// The help state after rendering with `bindings` over the default keys.
++    fn rendered_help(bindings: &[crate::input::Binding]) -> crate::app::HelpState {
+         use crate::app::{DiffSource, InputMode};
+         use crate::model::{ReviewSession, SessionDiffSource};
+         use crate::vcs::PrNoopVcs;
+@@ -1563,7 +1617,37 @@ mod tests {
+         app.keymap = crate::input::Keymap::build(app.leader_key, bindings).0;
+         let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+         terminal.draw(|f| render_help(f, &mut app)).unwrap();
+-        app.help_state.searchable_lines
++        std::mem::take(&mut app.help_state)
++    }
++
++    #[test]
++    fn should_read_each_rows_keys_from_its_key_column() {
++        let help = rendered_help(&[]);
++        let keys_of = |text: &str| {
++            let row = help
++                .searchable_lines
++                .iter()
++                .position(|line| line.contains(text))
++                .unwrap_or_else(|| panic!("no help row has {text:?}"));
++            help.searchable_keys[row].clone()
++        };
++        assert_eq!(keys_of("Scroll down/up"), ["j", "k"]);
++        assert_eq!(keys_of("Yank: mouse selection"), ["y"]);
++        assert_eq!(
++            keys_of("Scroll view down/up"),
++            ["Ctrl-e", "Ctrl-y"],
++            "a key the label shortens (Ctrl-e/y) is found in full"
++        );
++        assert_eq!(keys_of("Search within diff"), ["/"]);
++        assert_eq!(keys_of("Go to source line N"), ["{N}G", "G"]);
++        assert_eq!(keys_of("Toggle this help"), ["?", "q", "Esc"]);
++        let heading = help
++            .searchable_lines
++            .iter()
++            .position(|line| line == "Navigation")
++            .expect("the Navigation heading");
++        assert!(help.searchable_keys[heading].is_empty());
++        assert_eq!(help.searchable_keys.len(), help.searchable_lines.len());
+     }
+ 
+     #[test]

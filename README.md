@@ -1,0 +1,172 @@
+# adiff
+
+**adiff** (agentic diff): review what your coding agents changed, from any directory, and send your comments back to the agent.
+
+![adiff: comment on a change in tuicr and send the review to the agent](docs/demo.gif)
+
+```mermaid
+flowchart LR
+    run["adiff"] --> open["tuicr opens<br>the latest change"]
+    open --> comment["comment on lines<br>(c)"]
+    comment --> export["export<br>(y)"]
+    export --> pick["pick the agent"]
+    pick --> input["your review sits<br>in its input, unsent"]
+    pick -.->|"Esc"| kept["kept in a file<br>to send later"]
+    open -.->|":q"| nothing["nothing sent"]
+```
+
+## What it does
+
+- **Opens the latest change, from any folder.** No `cd` first: `adiff` finds the most recent change across every repo an agent works in and opens it in [tuicr](https://tuicr.dev). A git repo shows its uncommitted changes, staged or not, new files included. `adiff 2` opens the second most recent, `adiff -l` picks from a list with [fzf](https://github.com/junegunn/fzf), and `adiff --list` prints them.
+- **Covers files outside git.** For a note or config that no repo tracks, the Claude Code hook saves the file before the agent edits it, so you still get a diff. It also keeps a version per prompt.
+- **Sends your comments straight to the agent.** Comment on any line (`c`, then Enter) and export with `y`. You pick the agent, and the review lands in its input without pressing Enter, so you can add to it before you send. Esc keeps the review in a file instead, and `:q` leaves tuicr without sending anything.
+- **Starts clean each time.** Once a review is sent, adiff clears its comments in tuicr, keeping the files you marked reviewed. A review you don't send waits in a file for `adiff send`.
+- **Pastes anything else, too.** `adiff send` pastes any text (stdin, or the clipboard) into an agent you pick. In Rex, `alt+cmd+s` does the same from the command palette.
+
+It finds changes two ways, and lists both, newest first:
+
+| Source | Covers | Needs |
+| --- | --- | --- |
+| The scan | every git repo with uncommitted changes in or below the folder of a pane where an agent runs (Claude Code, Codex, Gemini, Copilot, OpenCode, and others) | a Rex terminal, or folders named in `ADIFF_SCAN_ROOTS` |
+| The hook | each edit Claude Code makes, with an edit count, and for files outside git a per-prompt history (`adiff 2 1` shows what the last prompt changed, `adiff 2 -l` lists the prompts) | `hooks/claude-code.sh` in Claude Code's settings |
+
+Agents are reached through [Rex](https://www.superlogical.com/rex), the terminal they run in: adiff lists every agent pane in every session, the ones working in the reviewed repo first.
+
+The review itself happens in tuicr: adiff finds the right change to open there, and gets your comments back out to the right agent. With one agent in one repo, tuicr and a paste do nearly the same job. adiff helps most with several agents and repos open at once.
+
+## Install
+
+```sh
+brew install pyxelr/tap/adiff
+alias d=adiff   # optional, in your shell's rc file
+```
+
+Brew builds its own copy of [tuicr](https://tuicr.dev) with a few extras (see [`tuicr-patches/`](tuicr-patches/)), kept apart from any tuicr you have, and brings [jq](https://jqlang.org) and [fzf](https://github.com/junegunn/fzf) along. After installing, brew prints the paths the two optional steps below need.
+
+<details>
+<summary>Without Homebrew</summary>
+
+Requires bash, git, jq and fzf, and tuicr to comment on changes (without it, adiff shows them in [delta](https://github.com/dandavison/delta) or `less`).
+
+```sh
+git clone https://github.com/pyxelr/adiff ~/src/adiff
+ln -s ~/src/adiff/bin/adiff ~/.local/bin/adiff
+```
+
+In the steps below, use `~/src/adiff` in place of `/opt/homebrew/opt/adiff/libexec`.
+</details>
+
+### The Claude Code hook (optional)
+
+Without the hook, adiff finds changes by scanning the git repos agents work in. With it, every edit Claude Code makes is recorded the moment it happens, which adds:
+
+- **Files outside git.** The hook saves a file before Claude first edits it, so a note or config that no repo tracks still gets a diff.
+- **Per-prompt history for those files.** Each prompt's edits are kept apart: `adiff 2 1` shows only what the last prompt changed in that file.
+- **Changes the scan can't see.** An agent running outside Rex, or in a folder the scan doesn't cover, still has its changes listed, each with how many edits it took. (Sending comments back still goes through Rex.)
+
+Add to `~/.claude/settings.json` (on an Intel Mac, `/usr/local` replaces `/opt/homebrew`):
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "/opt/homebrew/opt/adiff/libexec/hooks/claude-code.sh", "timeout": 10 }] }
+    ],
+    "PreToolUse": [
+      { "matcher": "Edit|Write|MultiEdit",
+        "hooks": [{ "type": "command", "command": "/opt/homebrew/opt/adiff/libexec/hooks/claude-code.sh", "timeout": 10 }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Edit|Write|MultiEdit|Bash",
+        "hooks": [{ "type": "command", "command": "/opt/homebrew/opt/adiff/libexec/hooks/claude-code.sh", "timeout": 10 }] }
+    ]
+  }
+}
+```
+
+Files under `~/.claude`, `~/.config`, `~/.cache`, `~/Library` and `/tmp` are not tracked outside git. Add more globs, one per line, to `~/.config/adiff/ignore`.
+
+### Rex palette action (optional)
+
+`adiff send` needs a shell. The palette action does the same from anywhere in Rex: copy some text (an error from a log, a review you kept for later, notes from another agent), press `alt+cmd+s`, and pick the agent. The text lands in that agent's input, unsent, and Rex switches to it, so you never leave the pane you're in to find the agent's tab.
+
+Add to `~/.config/rex/init.lua`:
+
+```lua
+package.path = "/opt/homebrew/opt/adiff/libexec/lib/rex/?.lua;" .. package.path
+require("adiff_actions")
+rex.bind("alt+cmd+s", "adiff_send")
+```
+
+## Sending a review
+
+Exporting from tuicr (`y`) offers your comments to an agent. adiff puts the repo (`Worktree: <path>`) or the file (`File: <path>`) the review is about on top of tuicr's export, which gives each comment at its `file:line`:
+
+```text
+Worktree: /Users/you/src/app
+
+## Session: app@main/staged-and-unstaged/4f79a0c
+
+I reviewed your code and have the following comments. Please address them.
+
+Reviewing staged + unstaged changes
+
+## Local tuicr Comments
+
+1. `hello.py:2` - Rename excited to loud
+```
+
+The lines around the comments come from tuicr's `[export]` settings. tuicr also keeps your comments in a saved review, so once a review is sent adiff clears them there (keeping the files you marked reviewed), and the next review starts clean.
+
+A review you do not send (Esc in the picker, or outside Rex) stays in `~/.cache/adiff/reviews/`, and in tuicr for the next time you open that change. `adiff send < <that file>` sends it later. From anything else:
+
+```sh
+adiff agents                     # the agent panes, with their ids
+adiff send                       # the clipboard, to an agent picked with fzf
+git diff | adiff send --to <id>  # stdin, to that agent
+```
+
+A send is refused, unless you add `--force` to `adiff send`:
+
+- an agent waiting at a prompt (a permission question, for example), where the paste could answer it
+- multi-line text to a program that has not turned on bracketed paste, where every line break would submit a line
+
+## Settings
+
+| Variable | Default | |
+| --- | --- | --- |
+| `ADIFF_DIR` | `~/.cache/adiff` | where the hook's records and unsent reviews live |
+| `ADIFF_GIT_VIEWER` | | a command to show a repo instead of tuicr, given its path (no comments to send then) |
+| `ADIFF_TUICR` | the bundled tuicr, else `tuicr` on `PATH` | the tuicr command; empty shows diffs in delta |
+| `ADIFF_SCAN` | `1` | `0` lists only what the hook recorded |
+| `ADIFF_SCAN_ROOTS` | | more folders to scan, separated by `:` |
+| `ADIFF_SCAN_DEPTH` | `3` | how deep to look for repos below a folder that is not one |
+| `ADIFF_SCAN_TTL` | `15` | seconds a scan is reused |
+| `ADIFF_REX` | `rex` on `PATH` | the rex command |
+| `ADIFF_SESSIONS` | every session | only offer agents in these Rex sessions, separated by `:`, and only scan their repos (for example to keep work and personal sessions apart). The palette action always offers every session |
+
+tuicr reads its own settings from `~/.config/tuicr/config.toml` ([its options](https://github.com/agavra/tuicr/blob/main/docs/CONFIG.md)). These suit adiff:
+
+```toml
+show_file_list = true      # the changed files on the left (tuicr hides them in panes under 100 columns; ;e shows them)
+single_file_view = true    # one file at a time instead of all of them in one scroll (;f switches)
+```
+
+The scan skips hidden folders, `node_modules` and `~/Library`, and runs git with `GIT_OPTIONAL_LOCKS=0`, so it never takes the index lock from an agent's own git command.
+
+## Tests
+
+```sh
+tests/run.sh       # the hook, the list, the scan, the viewers and the review flow, in a throwaway folder
+tests/e2e-rex.sh   # in a Rex terminal: agents, send, the review flow in real tuicr, and the Rex action
+```
+
+`tests/e2e-rex.sh` opens a session named `adiff-e2e` with stand-in agents and leaves it open. It never touches the clipboard, and runs tuicr with a throwaway home folder, so your tuicr settings and saved reviews stay as they are.
+
+## Credits
+
+Comments are made in [tuicr](https://github.com/agavra/tuicr) (MIT), which adiff runs. Brew builds it from source with the small patches in [`tuicr-patches/`](tuicr-patches/): comment counts and a delete button in the mouse UI, clearer hints.
+
+## License
+
+[MIT](LICENSE)

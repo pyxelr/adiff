@@ -1,0 +1,659 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
+Date: Tue, 22 Dec 2026 12:09:12 +0100
+Subject: [PATCH 12/14] feat(comments): add, edit and delete comments with the
+ mouse
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Double-clicking a diff line starts a comment on it, like `c`, and
+double-clicking one of your comments opens it for editing, like `i`.
+An editable comment's top border ends in a `✕`; clicking it asks
+"Delete this comment?" before deleting, since a stray click is easy.
+
+The `✕` is found by reading the drawn frame back after either layout
+renders, so its click target stays right under wrapping and sideways
+scrolling without repeating the layout math. Pushed comments, which
+are read only, get no `✕`.
+
+diff --git a/docs/CONFIG.md b/docs/CONFIG.md
+index 1ebe3a8..07bee8b 100644
+--- a/docs/CONFIG.md
++++ b/docs/CONFIG.md
+@@ -136,7 +136,7 @@ count = true
+ | `pr_comments_visibility`   | `unresolved` | Default visibility for PR review comment threads: `unresolved` (default), `all` (resolved/outdated threads shown muted), or `hide`. Seeds each review that starts at the default; `:comments` still switches mid-session and a restored session keeps its saved visibility. |
+ | `show_commits`             | `true`       | Whether the inline commit selector pane is shown when a multi-commit review opens, including reviews opened later from the selector or a PR. Toggle it for the current review with `<leader>s` or `:set commits!`. |
+ | `show_reviewed`            | `true`       | Whether files already marked reviewed appear in the file tree and the diff. Set `false` to start a session showing only what is left. Toggle with `:set reviewed!`. |
+-| `mouse`                    | `true`       | Wheel scrolling, clicks, and drag-to-select.                                                                                                               |
++| `mouse`                    | `true`       | Wheel scrolling, clicks (double-click to comment, `✕` to delete one), and drag-to-select.                                                                  |
+ | `mouse_scroll_lines`       | `3`          | Lines scrolled per mouse wheel tick in the diff, file list, comment list, help, and summary views; the commit list moves its cursor this many rows. Must be between 1 and 100; other values are ignored with a startup warning. |
+ | `leader`                   | `;`          | Single-character prefix for panel focus, sidebar toggles, and review-comment shortcuts, written `<leader>` in [`[keys]`](#keys). Invalid multi-character values are ignored with a startup warning. |
+ | `editor`                   | `$EDITOR`    | Editor command for the `e` / `:edit` handoff, split with shell-like quoting rules (e.g. `"code -w"`). A leading `~/` in the executable path expands against the home directory. Include `{file}` and/or `{line}` placeholders to control argument placement for any editor or wrapper (e.g. `"tuicr-editor --line {line} {file}"` or `"zed {file}:{line}"`); `{line}` defaults to `1` when no line is focused, and the file path is appended when `{file}` is omitted. Never put `{file}` inside an argument parsed as a command or script (`sh -c`, vim `+cmd`/`-c`, `emacs --eval`); pass it as its own argument (e.g. `sh -c '… "$1"' _ {file}`) so untrusted PR file names are never executed. Falls back to `$EDITOR`, then `vi`. |
+diff --git a/docs/INTERNALS.md b/docs/INTERNALS.md
+index bc2d6cd..3e50ca8 100644
+--- a/docs/INTERNALS.md
++++ b/docs/INTERNALS.md
+@@ -54,6 +54,7 @@ Subsystem invariants, loaded on demand from `AGENTS.md`. Cross-cutting rules and
+ - The same pass fills `App::word_diff_ranges` (`word_diff::hunk_changed_ranges`): within each run of deletions followed directly by additions, the k-th deletion pairs with the k-th addition, and an LCS over word/whitespace/punctuation tokens yields each side's changed byte ranges of `DiffLine::content`; pairs changing more than 60% of their bytes stay unemphasized. Both renderers patch `styles::word_emphasis_style` over those ranges after the end-of-line fill style is taken and before search highlighting, so a search match still wins.
+ - Diff search highlighting patches `theme.search_match_bg` via `ui::text_utils::apply_search_highlight_*`.
+ - With `file_list_position = "right"`, `App::focus_pane_left`/`focus_pane_right` mirror the `<leader>h`/`<leader>l` walk; mouse hit-testing reads the rendered `file_list_area`/`diff_area` rects, so it needs no change.
++- A comment's `✕` delete button is found by reading the drawn frame back: `diff_view::record_comment_delete_buttons` scans the diff's cells after either layout renders and stores each `✕` with its row's annotation in `App::comment_delete_buttons`, so wrapping and sideways scrolling need no position math. A click there moves the cursor to that comment and opens `ConfirmAction::DeleteComment`; double-clicks are timed in `App::last_diff_click` (same annotation within 400 ms).
+ - **TestBackend modal sizing**: 60%×40% on 120×24 is 72×9 (7 content rows). The submit confirmation modal needs 70% height, the submit-action picker 50% (footer line).
+ 
+ ## Diff watch and reloads
+diff --git a/docs/KEYBINDINGS.md b/docs/KEYBINDINGS.md
+index f14962f..48ee7ec 100644
+--- a/docs/KEYBINDINGS.md
++++ b/docs/KEYBINDINGS.md
+@@ -546,6 +546,9 @@ Mouse support is on by default. Disable with `mouse = false` in config.
+ | Click on a file | Jump to that file (lazygit-style) |
+ | Click on a directory | Expand or collapse it |
+ | Click on a diff line | Position the cursor on that line |
++| Double-click on a diff line | Start a comment on that line, like `c` |
++| Double-click on a comment | Edit it, like `i` (your own comments, not ones already pushed) |
++| Click `✕` in a comment's top border | Delete the comment, after a `y`/`n` confirmation |
+ | Click on a commit | Toggle selection (or expand the row to load more) |
+ | Drag in diff | Highlight a range; press `y` to copy the selected source lines, or paste to comment on them |
+ 
+diff --git a/src/app/comments.rs b/src/app/comments.rs
+index 13a30a7..d53bc83 100644
+--- a/src/app/comments.rs
++++ b/src/app/comments.rs
+@@ -579,6 +579,15 @@ impl App {
+         self.find_comment_at_cursor().is_some() && !self.cursor_on_locked_comment()
+     }
+ 
++    /// The annotation whose ✕ delete button the last frame drew at
++    /// (`col`, `row`), if any.
++    pub fn comment_delete_button_at(&self, col: u16, row: u16) -> Option<usize> {
++        self.comment_delete_buttons
++            .iter()
++            .find(|&&(x, y, _)| x == col && y == row)
++            .map(|&(_, _, idx)| idx)
++    }
++
+     fn find_comment_at_cursor(&self) -> Option<CommentLocation> {
+         let target = self.diff_state.cursor_line;
+         let commit_set = self.selected_commit_set();
+diff --git a/src/app/init.rs b/src/app/init.rs
+index 3e80f88..aecde92 100644
+--- a/src/app/init.rs
++++ b/src/app/init.rs
+@@ -608,6 +608,8 @@ impl App {
+             editing_comment_id: None,
+             visual_selection: None,
+             mouse_drag_active: false,
++            last_diff_click: None,
++            comment_delete_buttons: Vec::new(),
+             comment_line_range: None,
+             commit_list,
+             commit_list_cursor: 0,
+diff --git a/src/app/mod.rs b/src/app/mod.rs
+index 0dfebf3..0c9e164 100644
+--- a/src/app/mod.rs
++++ b/src/app/mod.rs
+@@ -787,6 +787,8 @@ pub enum ConfirmAction {
+     /// Delete the session under the cursor on the Sessions tab. Unlike
+     /// `CopyAndQuit` this returns to the selector instead of quitting.
+     DeleteSession,
++    /// Delete the local comment under the cursor (its ✕ was clicked).
++    DeleteComment,
+     /// Delete the remote draft comment under the cursor on the forge.
+     DeleteRemoteDraft,
+     /// `:ready`: mark the open PR ready for review on the forge.
+@@ -800,6 +802,7 @@ impl ConfirmAction {
+     pub fn return_mode(self) -> InputMode {
+         match self {
+             ConfirmAction::CopyAndQuit
++            | ConfirmAction::DeleteComment
+             | ConfirmAction::DeleteRemoteDraft
+             | ConfirmAction::MarkReady
+             | ConfirmAction::MarkDraft => InputMode::Normal,
+@@ -812,6 +815,7 @@ impl ConfirmAction {
+         match self {
+             ConfirmAction::CopyAndQuit => "Copy review to clipboard?",
+             ConfirmAction::DeleteSession => "Delete this saved review?",
++            ConfirmAction::DeleteComment => "Delete this comment?",
+             ConfirmAction::DeleteRemoteDraft => "Delete this draft comment?",
+             ConfirmAction::MarkReady => "Mark PR ready for review?",
+             ConfirmAction::MarkDraft => "Convert PR back to draft?",
+@@ -1409,6 +1413,12 @@ pub struct App {
+     /// True once the active mouse drag has actually moved off the press cell.
+     /// Lets Up distinguish click from drag-back-to-anchor.
+     pub mouse_drag_active: bool,
++    /// When and on which annotation the last plain click in the diff landed,
++    /// so a second one there soon after reads as a double-click.
++    pub last_diff_click: Option<(std::time::Instant, usize)>,
++    /// Where the last frame drew each comment's ✕ delete button: screen
++    /// column and row, and the annotation of the comment's top border.
++    pub comment_delete_buttons: Vec<(u16, u16, usize)>,
+     /// Line range for range comments (used when creating comments from visual selection)
+     pub comment_line_range: Option<(LineRange, LineSide)>,
+ 
+diff --git a/src/handler.rs b/src/handler.rs
+index 903b5be..b018fc6 100644
+--- a/src/handler.rs
++++ b/src/handler.rs
+@@ -559,6 +559,12 @@ pub fn handle_mouse_event(app: &mut App, event: MouseEvent) {
+                 }
+             }
+         }
++        MouseEventKind::Down(MouseButton::Left)
++            if app.input_mode == InputMode::Normal
++                && let Some(idx) = app.comment_delete_button_at(pos.x, pos.y) =>
++        {
++            click_comment_delete_button(app, idx);
++        }
+         MouseEventKind::Down(MouseButton::Left)
+             if matches!(app.input_mode, InputMode::Normal | InputMode::VisualSelect) =>
+         {
+@@ -640,7 +646,9 @@ pub fn handle_mouse_event(app: &mut App, event: MouseEvent) {
+                 if app.input_mode == InputMode::VisualSelect {
+                     app.exit_visual_mode();
+                 }
+-                handle_left_click(app, pos);
++                if !handle_diff_double_click(app, pos) {
++                    handle_left_click(app, pos);
++                }
+             }
+             app.mouse_drag_active = false;
+         }
+@@ -677,6 +685,56 @@ fn wheel_commit_list(app: &mut App, scroll_up: bool) {
+     }
+ }
+ 
++/// Two clicks on the same diff row within this long read as a double-click.
++const DOUBLE_CLICK_WINDOW: std::time::Duration = std::time::Duration::from_millis(400);
++
++/// A click on a comment's ✕: put the cursor on that comment and ask before
++/// deleting it, since a stray click is easy to make.
++fn click_comment_delete_button(app: &mut App, idx: usize) {
++    app.focused_panel = FocusedPanel::Diff;
++    app.visual_selection = None;
++    app.mouse_drag_active = false;
++    app.last_diff_click = None;
++    app.move_cursor_to_annotation(idx);
++    if app.cursor_on_editable_comment() {
++        app.enter_confirm_mode(app::ConfirmAction::DeleteComment);
++    }
++}
++
++/// Count a plain click in the diff toward a double-click. The second click
++/// on the same row soon after opens the comment there for editing, or
++/// starts a new comment on a code line. Returns whether it was one.
++fn handle_diff_double_click(app: &mut App, pos: Position) -> bool {
++    let Some(idx) = app
++        .diff_inner_area
++        .filter(|r| r.contains(pos))
++        .and_then(|_| app.diff_annotation_at_screen_row(pos.y))
++    else {
++        app.last_diff_click = None;
++        return false;
++    };
++    let now = std::time::Instant::now();
++    let double = app
++        .last_diff_click
++        .is_some_and(|(at, last)| last == idx && now.duration_since(at) <= DOUBLE_CLICK_WINDOW);
++    if !double {
++        app.last_diff_click = Some((now, idx));
++        return false;
++    }
++    app.last_diff_click = None;
++    app.focused_panel = FocusedPanel::Diff;
++    app.move_cursor_to_annotation(idx);
++    if app.cursor_on_editable_comment() {
++        edit_comment_at_cursor(app, true);
++    } else if app.get_line_at_cursor().is_some() {
++        handle_diff_action(app, Action::AddLineComment);
++    } else {
++        // Not a line or a comment of yours: treat it as an ordinary click.
++        return false;
++    }
++    true
++}
++
+ fn handle_left_click(app: &mut App, pos: Position) {
+     if app.file_list_inner_area.is_some_and(|r| r.contains(pos))
+         && let Some(idx) = app.file_list_idx_at_screen_row(pos.y)
+@@ -1704,6 +1762,7 @@ pub fn handle_confirm_action(app: &mut App, action: Action) {
+         app.pending_confirm,
+         Some(
+             app::ConfirmAction::DeleteSession
++                | app::ConfirmAction::DeleteComment
+                 | app::ConfirmAction::DeleteRemoteDraft
+                 | app::ConfirmAction::MarkReady
+                 | app::ConfirmAction::MarkDraft
+@@ -1717,6 +1776,9 @@ pub fn handle_confirm_action(app: &mut App, action: Action) {
+             if let Some(app::ConfirmAction::DeleteRemoteDraft) = app.pending_confirm {
+                 app.spawn_remote_draft_delete();
+             }
++            if let Some(app::ConfirmAction::DeleteComment) = app.pending_confirm {
++                delete_comment_at_cursor(app);
++            }
+             if let Some(app::ConfirmAction::MarkReady | app::ConfirmAction::MarkDraft) =
+                 app.pending_confirm
+             {
+diff --git a/src/ui/comment_panel.rs b/src/ui/comment_panel.rs
+index 1c4da2f..fccd00f 100644
+--- a/src/ui/comment_panel.rs
++++ b/src/ui/comment_panel.rs
+@@ -555,6 +555,10 @@ pub(crate) fn markdown_body_lines(
+     out
+ }
+ 
++/// The delete button in a comment box's top border; a click on it asks
++/// before deleting the comment.
++pub const DELETE_BUTTON: &str = "\u{2715}"; // ✕
++
+ /// Format a comment as multiple lines with a box border (themed version).
+ ///
+ /// `author` advertises the comment's author in the top-row badge and tints
+@@ -562,6 +566,9 @@ pub(crate) fn markdown_body_lines(
+ /// resulting badge reads `[TYPE @name]`, mirroring the remote forge badge
+ /// format used for remote PR threads. `None` keeps the existing neutral
+ /// `[TYPE]` badge and theme border.
++///
++/// `delete_button` puts a clickable [`DELETE_BUTTON`] at the end of the top
++/// border, for a comment you can delete.
+ pub fn format_comment_lines(
+     theme: &Theme,
+     comment_type: CommentTypePresentation,
+@@ -569,6 +576,7 @@ pub fn format_comment_lines(
+     line_range: Option<LineRange>,
+     width: usize,
+     author: Option<&str>,
++    delete_button: bool,
+ ) -> Vec<Line<'static>> {
+     let type_style = styles::comment_type_style(theme, comment_type.color);
+     let border_style = match author {
+@@ -606,14 +614,30 @@ pub fn format_comment_lines(
+ 
+     // Top border — fill dynamically so total line = width.
+     // top_prefix = 8 cols, then the badge (width depends on author), then
+-    // optional line_info, then `─` fill out to `width`.
+-    let top_fill = width.saturating_sub(8 + badge_width + line_info.width());
+-    result.push(Line::from(vec![
++    // optional line_info, then `─` fill out to `width`, ending in the delete
++    // button when there is one: ` ✕ ──`, where a close button usually sits.
++    // The diff paints the box's `╮` over the last cell, leaving `─ ✕ ─╮`.
++    let button_width = if delete_button {
++        DELETE_BUTTON.width() + 4
++    } else {
++        0
++    };
++    let top_fill = width.saturating_sub(8 + badge_width + line_info.width() + button_width);
++    let mut top = vec![
+         Span::styled(top_prefix, border_style),
+         Span::styled(badge_text, type_style),
+         Span::styled(line_info, styles::dim_style(theme)),
+         Span::styled("─".repeat(top_fill), border_style),
+-    ]));
++    ];
++    if delete_button {
++        top.extend([
++            Span::raw(" "),
++            Span::styled(DELETE_BUTTON, styles::comment_delete_button_style(theme)),
++            Span::raw(" "),
++            Span::styled("──", border_style),
++        ]);
++    }
++    result.push(Line::from(top));
+ 
+     // Content lines — markdown-highlighted, pre-wrapped at content_area.
+     let mut body_lines = markdown_body_lines(theme, content, content_area);
+@@ -702,28 +726,59 @@ mod tests {
+                     crate::model::CommentType::from_id("note"),
+                     None,
+                 );
+-                let rendered = format_comment_lines(
+-                    &theme,
+-                    CommentTypePresentation {
+-                        label: "NOTE".to_string(),
+-                        color: Color::Blue,
+-                    },
+-                    &comment.content,
+-                    None,
+-                    // What every call site passes: the viewport minus the
+-                    // cursor-indicator column.
+-                    viewport_width.saturating_sub(1),
+-                    None,
+-                );
+-                assert_eq!(
+-                    App::comment_display_lines(&comment, viewport_width),
+-                    rendered.len(),
+-                    "width={viewport_width} body={body:?}"
+-                );
++                for delete_button in [false, true] {
++                    let rendered = format_comment_lines(
++                        &theme,
++                        CommentTypePresentation {
++                            label: "NOTE".to_string(),
++                            color: Color::Blue,
++                        },
++                        &comment.content,
++                        None,
++                        // What every call site passes: the viewport minus the
++                        // cursor-indicator column.
++                        viewport_width.saturating_sub(1),
++                        None,
++                        delete_button,
++                    );
++                    assert_eq!(
++                        App::comment_display_lines(&comment, viewport_width),
++                        rendered.len(),
++                        "width={viewport_width} body={body:?} button={delete_button}"
++                    );
++                }
+             }
+         }
+     }
+ 
++    #[test]
++    fn should_keep_the_top_border_width_when_it_shows_a_delete_button() {
++        let theme = Theme::dark();
++        let top = |delete_button| {
++            let lines = format_comment_lines(
++                &theme,
++                CommentTypePresentation {
++                    label: "NOTE".to_string(),
++                    color: Color::Blue,
++                },
++                "body",
++                Some(LineRange::single(5)),
++                60,
++                None,
++                delete_button,
++            );
++            lines[0]
++                .spans
++                .iter()
++                .map(|s| s.content.to_string())
++                .collect::<String>()
++        };
++        let (plain, with_button) = (top(false), top(true));
++        assert!(!plain.contains(DELETE_BUTTON));
++        assert!(with_button.ends_with(&format!("─ {DELETE_BUTTON} ──")));
++        assert_eq!(plain.width(), with_button.width());
++    }
++
+     // -- wrap_segments tests --
+ 
+     #[test]
+@@ -915,6 +970,7 @@ mod tests {
+             None,
+             80,
+             None,
++            false,
+         );
+ 
+         // then
+@@ -1214,6 +1270,7 @@ mod tests {
+             None,
+             80,
+             None,
++            false,
+         );
+         // Header + footer wrap the body; reconstruct must round-trip the text.
+         assert_eq!(reconstruct(&lines), content);
+diff --git a/src/ui/diff_side_by_side.rs b/src/ui/diff_side_by_side.rs
+index eb99926..aaf8a5f 100644
+--- a/src/ui/diff_side_by_side.rs
++++ b/src/ui/diff_side_by_side.rs
+@@ -1771,6 +1771,7 @@ fn add_comments_to_line(
+                             line_range,
+                             ctx.panel_width.saturating_sub(1),
+                             (comment.author != ctx.app.username).then_some(comment.author.as_str()),
++                            !comment.is_locked(),
+                         );
+                         for mut comment_line in comment_lines {
+                             let indicator = cursor_indicator(line_idx, ctx.current_line_idx);
+diff --git a/src/ui/diff_unified.rs b/src/ui/diff_unified.rs
+index 9429718..80653c9 100644
+--- a/src/ui/diff_unified.rs
++++ b/src/ui/diff_unified.rs
+@@ -445,6 +445,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect)
+                                                 comment_width,
+                                                 (comment.author != app.username)
+                                                     .then_some(comment.author.as_str()),
++                                                !comment.is_locked(),
+                                             );
+                                             for mut comment_line in comment_lines {
+                                                 let is_current = line_idx == current_line_idx;
+@@ -632,6 +633,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect)
+                                                 comment_width,
+                                                 (comment.author != app.username)
+                                                     .then_some(comment.author.as_str()),
++                                                !comment.is_locked(),
+                                             );
+                                             for mut comment_line in comment_lines {
+                                                 let indicator =
+@@ -3094,4 +3096,132 @@ mod remote_comments_snapshot_tests {
+         let (x, y) = find_cell(&buffer, "= 14;");
+         assert_ne!(buffer[(x + 2, y)].bg, emphasis);
+     }
++
++    /// A two-line diff with one saved comment on line 1, drawn after saving
++    /// so the frame has noted where the comment's ✕ is.
++    fn app_with_saved_comment() -> App {
++        let mut app = make_revision_app(vec![wrapping_diff_file(2)]);
++        let _ = draw_diff(&mut app);
++        app.enter_comment_mode(false, Some((1, LineSide::New)));
++        app.comment_buffer = "by mouse".to_string();
++        app.save_comment();
++        let _ = draw_diff(&mut app);
++        app
++    }
++
++    fn mouse(app: &mut App, kind: crossterm::event::MouseEventKind, (column, row): (u16, u16)) {
++        crate::handler::handle_mouse_event(
++            app,
++            crossterm::event::MouseEvent {
++                kind,
++                column,
++                row,
++                modifiers: crossterm::event::KeyModifiers::NONE,
++            },
++        );
++    }
++
++    fn click(app: &mut App, at: (u16, u16)) {
++        use crossterm::event::{MouseButton, MouseEventKind};
++        mouse(app, MouseEventKind::Down(MouseButton::Left), at);
++        mouse(app, MouseEventKind::Up(MouseButton::Left), at);
++    }
++
++    fn saved_comments(app: &App) -> usize {
++        app.session
++            .files
++            .values()
++            .map(|f| f.line_comments.values().map(Vec::len).sum::<usize>())
++            .sum()
++    }
++
++    #[test]
++    fn should_note_where_an_editable_comment_shows_its_delete_button() {
++        let mut app = app_with_saved_comment();
++        let buffer = draw_diff(&mut app);
++        let &[(x, y, idx)] = app.comment_delete_buttons.as_slice() else {
++            panic!("one ✕ expected: {:?}", app.comment_delete_buttons);
++        };
++        assert_eq!(
++            buffer[(x, y)].symbol(),
++            crate::ui::comment_panel::DELETE_BUTTON
++        );
++        app.move_cursor_to_annotation(idx);
++        assert!(app.cursor_on_editable_comment(), "✕ is on the comment");
++    }
++
++    #[test]
++    fn should_show_no_delete_button_on_a_pushed_comment() {
++        let mut app = app_with_saved_comment();
++        for file in app.session.files.values_mut() {
++            for comment in file.line_comments.values_mut().flatten() {
++                comment.lifecycle_state = crate::model::comment::CommentLifecycleState::PushedDraft;
++            }
++        }
++        let buffer = draw_diff(&mut app);
++        assert!(app.comment_delete_buttons.is_empty());
++        assert!(!body_text(&buffer).contains(crate::ui::comment_panel::DELETE_BUTTON));
++    }
++
++    #[test]
++    fn should_ask_before_deleting_a_comment_whose_delete_button_is_clicked() {
++        use crate::handler::handle_confirm_action;
++        use crate::input::Action;
++        let mut app = app_with_saved_comment();
++        let (x, y, _) = app.comment_delete_buttons[0];
++        click(&mut app, (x, y));
++        assert_eq!(app.input_mode, InputMode::Confirm);
++        assert_eq!(
++            app.pending_confirm,
++            Some(crate::app::ConfirmAction::DeleteComment)
++        );
++        handle_confirm_action(&mut app, Action::ConfirmNo);
++        assert_eq!(app.input_mode, InputMode::Normal);
++        assert!(!app.should_quit, "no does not quit");
++        assert_eq!(saved_comments(&app), 1, "no keeps the comment");
++
++        click(&mut app, (x, y));
++        handle_confirm_action(&mut app, Action::ConfirmYes);
++        assert_eq!(app.input_mode, InputMode::Normal);
++        assert!(!app.should_quit, "yes does not quit");
++        assert_eq!(saved_comments(&app), 0, "yes deletes it");
++    }
++
++    #[test]
++    fn should_open_the_editor_on_a_double_click_but_not_on_a_single_click() {
++        let mut app = make_revision_app(vec![wrapping_diff_file(2)]);
++        let buffer = draw_diff(&mut app);
++        let (_, y) = find_cell(&buffer, "line 2");
++        let inner = app.diff_inner_area.unwrap();
++        let at = (inner.x + 20, y);
++        click(&mut app, at);
++        assert_eq!(app.input_mode, InputMode::Normal, "one click only moves");
++        click(&mut app, at);
++        assert_eq!(app.input_mode, InputMode::Comment, "two open the editor");
++        assert_eq!(app.get_line_at_cursor(), Some((2, LineSide::New)));
++    }
++
++    #[test]
++    fn should_not_count_clicks_on_different_rows_as_a_double_click() {
++        let mut app = make_revision_app(vec![wrapping_diff_file(2)]);
++        let buffer = draw_diff(&mut app);
++        let inner = app.diff_inner_area.unwrap();
++        let (_, y1) = find_cell(&buffer, "line 1");
++        let (_, y2) = find_cell(&buffer, "line 2");
++        click(&mut app, (inner.x + 20, y1));
++        click(&mut app, (inner.x + 20, y2));
++        assert_eq!(app.input_mode, InputMode::Normal);
++    }
++
++    #[test]
++    fn should_open_a_comment_for_editing_on_a_double_click() {
++        let mut app = app_with_saved_comment();
++        let buffer = draw_diff(&mut app);
++        let (x, y) = find_cell(&buffer, "by mouse");
++        click(&mut app, (x, y));
++        click(&mut app, (x, y));
++        assert_eq!(app.input_mode, InputMode::Comment);
++        assert!(app.editing_comment_id.is_some(), "edits, not a new comment");
++        assert_eq!(app.comment_buffer, "by mouse");
++    }
+ }
+diff --git a/src/ui/diff_view.rs b/src/ui/diff_view.rs
+index 6ea3cde..5e26f92 100644
+--- a/src/ui/diff_view.rs
++++ b/src/ui/diff_view.rs
+@@ -332,9 +332,35 @@ fn render_diff_view_once(frame: &mut Frame, app: &mut App, area: Rect) {
+         DiffViewMode::Unified => render_unified_diff(frame, app, area),
+         DiffViewMode::SideBySide => render_side_by_side_diff(frame, app, area),
+     }
++    record_comment_delete_buttons(frame, app);
+     render_empty_review_placeholder(frame, app, area);
+ }
+ 
++/// Note where the frame shows each comment's ✕ delete button, so a click
++/// there can be told apart from one on the rest of the box. Read back from
++/// the drawn cells, the spots stay right under wrapping and sideways
++/// scrolling in both layouts.
++fn record_comment_delete_buttons(frame: &mut Frame, app: &mut App) {
++    app.comment_delete_buttons.clear();
++    let Some(inner) = app.diff_inner_area else {
++        return;
++    };
++    let button_fg = styles::comment_delete_button_style(&app.theme).fg;
++    let buf = frame.buffer_mut();
++    for (rel, &ann_idx) in app.diff_row_to_annotation.iter().enumerate() {
++        let y = inner.y + rel as u16;
++        if y >= inner.bottom() {
++            break;
++        }
++        for x in inner.left()..inner.right() {
++            let cell = &buf[(x, y)];
++            if cell.symbol() == comment_panel::DELETE_BUTTON && Some(cell.fg) == button_fg {
++                app.comment_delete_buttons.push((x, y, ann_idx));
++            }
++        }
++    }
++}
++
+ /// Draws the dimmed "No staged changes" line centred in an empty staged or
+ /// unstaged review, after either renderer has drawn the (empty) pane. The
+ /// message bar only holds its copy for a few seconds; this one stays for as
+@@ -1499,6 +1525,7 @@ pub(super) fn append_review_comments_section<'a>(
+                 None,
+                 comment_width,
+                 (comment.author != app.username).then_some(comment.author.as_str()),
++                !comment.is_locked(),
+             );
+             push_with_indicator(lines, line_idx, current_line_idx, &app.theme, rows);
+         }
+@@ -1649,6 +1676,7 @@ pub(super) fn append_file_preamble<'a>(
+                     None,
+                     comment_width,
+                     (comment.author != app.username).then_some(comment.author.as_str()),
++                    !comment.is_locked(),
+                 );
+                 push_with_indicator(lines, line_idx, current_line_idx, &app.theme, rows);
+             }
+diff --git a/src/ui/pr_info_panel.rs b/src/ui/pr_info_panel.rs
+index 2f4dafd..7c44a41 100644
+--- a/src/ui/pr_info_panel.rs
++++ b/src/ui/pr_info_panel.rs
+@@ -328,6 +328,7 @@ fn format_issue_comment_lines(
+         None,
+         width,
+         comment.author.as_deref(),
++        false,
+     )
+ }
+ 
+diff --git a/src/ui/row_height.rs b/src/ui/row_height.rs
+index 0bcc8c6..70c09a1 100644
+--- a/src/ui/row_height.rs
++++ b/src/ui/row_height.rs
+@@ -1181,6 +1181,7 @@ mod tests {
+             None,
+             59,
+             None,
++            true,
+         );
+         assert_eq!(
+             rows[mine - 1].chars().count(),
+diff --git a/src/ui/styles.rs b/src/ui/styles.rs
+index 567db34..c0f857a 100644
+--- a/src/ui/styles.rs
++++ b/src/ui/styles.rs
+@@ -118,6 +118,11 @@ pub fn comment_mark_style(theme: &Theme) -> Style {
+     Style::default().fg(theme.comment_note)
+ }
+ 
++/// The ✕ that deletes a comment, in its box's top border.
++pub fn comment_delete_button_style(theme: &Theme) -> Style {
++    Style::default().fg(theme.diff_del)
++}
++
+ pub fn border_style(theme: &Theme, focused: bool) -> Style {
+     if focused {
+         Style::default().fg(theme.border_focused)

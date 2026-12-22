@@ -1,0 +1,32 @@
+# The tuicr patches must keep applying (and building) against tuicr: on every change to them, and
+# weekly against tuicr's newest release, so a release that breaks them shows up before an install does.
+name: tuicr-patches
+
+on:
+  pull_request:
+    paths: ["tuicr-patches/**"]
+  push:
+    branches: [main]
+    paths: ["tuicr-patches/**"]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pinned:
+    name: the version in VERSION
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: tuicr-patches/check.sh
+
+  latest:
+    name: tuicr's latest release
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v5
+      - run: tuicr-patches/check.sh latest

@@ -1,0 +1,31 @@
+# On a version tag (v0.2.0), check it matches bin/adiff's version and point the Homebrew
+# formula in pyxelr/homebrew-tap at the new release. Needs the secret HOMEBREW_TAP_TOKEN: a
+# fine-grained token with Contents read and write on pyxelr/homebrew-tap only.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  homebrew:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: The tag matches the version in bin/adiff
+        run: |
+          version=$(sed -n 's/^version=//p' bin/adiff)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME, but bin/adiff says version=$version"
+            exit 1
+          fi
+      - uses: mislav/bump-homebrew-formula-action@v4
+        with:
+          formula-name: adiff
+          homebrew-tap: pyxelr/homebrew-tap
+          download-url: https://github.com/pyxelr/adiff/archive/refs/tags/${{ github.ref_name }}.tar.gz
+        env:
+          COMMITTER_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}

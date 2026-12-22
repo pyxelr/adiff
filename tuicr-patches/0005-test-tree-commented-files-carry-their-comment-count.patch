@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
+Date: Tue, 22 Dec 2026 00:45:24 +0100
+Subject: [PATCH 05/14] test(tree): commented files carry their comment count
+
+
+diff --git a/e2e/scenarios/tree/comment_count_marks_files.py b/e2e/scenarios/tree/comment_count_marks_files.py
+new file mode 100644
+index 0000000..ed27c97
+--- /dev/null
++++ b/e2e/scenarios/tree/comment_count_marks_files.py
+@@ -0,0 +1,22 @@
++#!/usr/bin/env python3
++# A file with comments carries their count in the file tree, so you can see which files you commented on without
++# opening each one; deleting the last comment clears the mark, and files without comments stay unmarked.
++from e2e import Scenario, because, scenario
++
++
++@scenario
++def main(s: Scenario) -> None:
++    tui = s.diff()
++    tui.wait_for(r"▢ M README\.md\s*│")  # unmarked to begin with
++    tui.cursor_on("4 ▌ second line")
++    tui.comment("first note")
++    with because("a commented file is not marked in the file tree"):
++        tui.wait_for(r"▢ M README\.md ✎1")
++    tui.comment("second note")
++    with because("the file tree mark does not count the file's comments"):
++        tui.wait_for(r"▢ M README\.md ✎2")
++    tui.check(r"M src.*✎|staged\.txt ✎|untracked\.txt ✎", "a file without comments is marked")
++    # deleting both comments clears the mark
++    tui.keys("g").keys("m").keys("d", "d").wait_for(r"README\.md ✎1")
++    tui.keys("g").keys("m").keys("d", "d").wait_gone(r"README\.md ✎")
++    tui.quit()

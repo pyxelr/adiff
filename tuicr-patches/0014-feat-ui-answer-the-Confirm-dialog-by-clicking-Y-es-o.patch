@@ -1,0 +1,230 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
+Date: Tue, 22 Dec 2026 12:35:50 +0100
+Subject: [PATCH 14/14] feat(ui): answer the Confirm dialog by clicking [Y]es
+ or [N]o
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A comment's ✕ is clicked with the mouse, but the "Delete this
+comment?" prompt it opens could only be answered from the keyboard.
+The dialog now draws [Y]es and [N]o as their own widgets and keeps
+where it put them, so a click on one answers it the way y or n does.
+A click anywhere else leaves the dialog open: on the quit prompt No
+also quits, so a stray click must not count as an answer.
+
+diff --git a/docs/INTERNALS.md b/docs/INTERNALS.md
+index 3e50ca8..f069381 100644
+--- a/docs/INTERNALS.md
++++ b/docs/INTERNALS.md
+@@ -54,7 +54,7 @@ Subsystem invariants, loaded on demand from `AGENTS.md`. Cross-cutting rules and
+ - The same pass fills `App::word_diff_ranges` (`word_diff::hunk_changed_ranges`): within each run of deletions followed directly by additions, the k-th deletion pairs with the k-th addition, and an LCS over word/whitespace/punctuation tokens yields each side's changed byte ranges of `DiffLine::content`; pairs changing more than 60% of their bytes stay unemphasized. Both renderers patch `styles::word_emphasis_style` over those ranges after the end-of-line fill style is taken and before search highlighting, so a search match still wins.
+ - Diff search highlighting patches `theme.search_match_bg` via `ui::text_utils::apply_search_highlight_*`.
+ - With `file_list_position = "right"`, `App::focus_pane_left`/`focus_pane_right` mirror the `<leader>h`/`<leader>l` walk; mouse hit-testing reads the rendered `file_list_area`/`diff_area` rects, so it needs no change.
+-- A comment's `✕` delete button is found by reading the drawn frame back: `diff_view::record_comment_delete_buttons` scans the diff's cells after either layout renders and stores each `✕` with its row's annotation in `App::comment_delete_buttons`, so wrapping and sideways scrolling need no position math. A click there moves the cursor to that comment and opens `ConfirmAction::DeleteComment`; double-clicks are timed in `App::last_diff_click` (same annotation within 400 ms).
++- A comment's `✕` delete button is found by reading the drawn frame back: `diff_view::record_comment_delete_buttons` scans the diff's cells after either layout renders and stores each `✕` with its row's annotation in `App::comment_delete_buttons`, so wrapping and sideways scrolling need no position math. A click there moves the cursor to that comment and opens `ConfirmAction::DeleteComment`; double-clicks are timed in `App::last_diff_click` (same annotation within 400 ms). The Confirm dialog draws its `[Y]es`/`[N]o` as separate widgets and stores their rects in `App::confirm_button_areas` (cleared at the start of every frame); only a click inside one answers, since `No` quits from the quit prompt.
+ - **TestBackend modal sizing**: 60%×40% on 120×24 is 72×9 (7 content rows). The submit confirmation modal needs 70% height, the submit-action picker 50% (footer line).
+ 
+ ## Diff watch and reloads
+diff --git a/docs/KEYBINDINGS.md b/docs/KEYBINDINGS.md
+index 48ee7ec..27f439c 100644
+--- a/docs/KEYBINDINGS.md
++++ b/docs/KEYBINDINGS.md
+@@ -549,6 +549,7 @@ Mouse support is on by default. Disable with `mouse = false` in config.
+ | Double-click on a diff line | Start a comment on that line, like `c` |
+ | Double-click on a comment | Edit it, like `i` (your own comments, not ones already pushed) |
+ | Click `✕` in a comment's top border | Delete the comment, after a `y`/`n` confirmation |
++| Click `[Y]es` or `[N]o` in a Confirm dialog | Answer it, like `y` / `n`; a click elsewhere leaves it open |
+ | Click on a commit | Toggle selection (or expand the row to load more) |
+ | Drag in diff | Highlight a range; press `y` to copy the selected source lines, or paste to comment on them |
+ 
+diff --git a/src/app/init.rs b/src/app/init.rs
+index aecde92..f8893f8 100644
+--- a/src/app/init.rs
++++ b/src/app/init.rs
+@@ -610,6 +610,7 @@ impl App {
+             mouse_drag_active: false,
+             last_diff_click: None,
+             comment_delete_buttons: Vec::new(),
++            confirm_button_areas: None,
+             comment_line_range: None,
+             commit_list,
+             commit_list_cursor: 0,
+diff --git a/src/app/mod.rs b/src/app/mod.rs
+index 0c9e164..f7ef975 100644
+--- a/src/app/mod.rs
++++ b/src/app/mod.rs
+@@ -1419,6 +1419,9 @@ pub struct App {
+     /// Where the last frame drew each comment's ✕ delete button: screen
+     /// column and row, and the annotation of the comment's top border.
+     pub comment_delete_buttons: Vec<(u16, u16, usize)>,
++    /// Where the open Confirm dialog drew its `[Y]es` and `[N]o` buttons, so
++    /// a click on one answers it. `None` while no dialog is shown.
++    pub confirm_button_areas: Option<(ratatui::layout::Rect, ratatui::layout::Rect)>,
+     /// Line range for range comments (used when creating comments from visual selection)
+     pub comment_line_range: Option<(LineRange, LineSide)>,
+ 
+diff --git a/src/handler.rs b/src/handler.rs
+index b018fc6..69fdda7 100644
+--- a/src/handler.rs
++++ b/src/handler.rs
+@@ -592,6 +592,17 @@ pub fn handle_mouse_event(app: &mut App, event: MouseEvent) {
+                 handle_left_click(app, pos);
+             }
+         }
++        MouseEventKind::Down(MouseButton::Left) if app.input_mode == InputMode::Confirm => {
++            // Only the buttons answer: a click elsewhere must not count as
++            // No, which quits from the quit prompt.
++            if let Some((yes, no)) = app.confirm_button_areas {
++                if yes.contains(pos) {
++                    handle_confirm_action(app, Action::ConfirmYes);
++                } else if no.contains(pos) {
++                    handle_confirm_action(app, Action::ConfirmNo);
++                }
++            }
++        }
+         MouseEventKind::Down(MouseButton::Left) if app.input_mode == InputMode::CommitSelect => {
+             if let Some(idx) = app.commit_list_idx_at_screen_row(pos.y) {
+                 app.commit_list_cursor = idx;
+diff --git a/src/ui/app_layout.rs b/src/ui/app_layout.rs
+index ad8b8da..e4f4332 100644
+--- a/src/ui/app_layout.rs
++++ b/src/ui/app_layout.rs
+@@ -26,6 +26,8 @@ pub fn render(frame: &mut Frame, app: &mut App) {
+     // Color what this frame shows before any line is built; see
+     // `App::color_visible_hunks`.
+     app.color_visible_hunks(frame.area().height as usize);
++    // Set again by the Confirm dialog when this frame draws one.
++    app.confirm_button_areas = None;
+ 
+     frame.render_widget(
+         Block::default().style(styles::panel_style(&app.theme)),
+diff --git a/src/ui/comment_panel.rs b/src/ui/comment_panel.rs
+index fccd00f..89e4b30 100644
+--- a/src/ui/comment_panel.rs
++++ b/src/ui/comment_panel.rs
+@@ -1,6 +1,7 @@
+ use crate::ui::app_layout::centered_rect;
+ use ratatui::{
+     Frame,
++    layout::Rect,
+     style::{Color, Modifier, Style},
+     text::{Line, Span},
+     widgets::{Block, Borders, Clear, Paragraph},
+@@ -656,7 +657,7 @@ pub fn format_comment_lines(
+     result
+ }
+ 
+-pub fn render_confirm_dialog(frame: &mut Frame, app: &App, message: &str) {
++pub fn render_confirm_dialog(frame: &mut Frame, app: &mut App, message: &str) {
+     let theme = &app.theme;
+     let area = centered_rect(50, 20, frame.area());
+ 
+@@ -671,22 +672,34 @@ pub fn render_confirm_dialog(frame: &mut Frame, app: &App, message: &str) {
+     let inner = block.inner(area);
+     frame.render_widget(block, area);
+ 
+-    let lines = vec![
+-        Line::from(""),
+-        Line::from(Span::raw(message)),
+-        Line::from(""),
+-        Line::from(vec![
+-            Span::styled("  [Y]", Style::default().add_modifier(Modifier::BOLD)),
+-            Span::raw("es    "),
+-            Span::styled("[N]", Style::default().add_modifier(Modifier::BOLD)),
+-            Span::raw("o"),
+-        ]),
+-    ];
+-
++    let lines = vec![Line::from(""), Line::from(Span::raw(message))];
+     let paragraph = Paragraph::new(lines)
+         .style(styles::popup_style(theme))
+         .alignment(ratatui::layout::Alignment::Center);
+     frame.render_widget(paragraph, inner);
++
++    // The buttons are drawn one by one, centred on the row below a blank
++    // line, so the spots a click answers are exactly where they show.
++    let button = |key: &'static str, rest: &'static str| {
++        Line::from(vec![
++            Span::styled(key, Style::default().add_modifier(Modifier::BOLD)),
++            Span::raw(rest),
++        ])
++    };
++    let (yes, no) = (button("[Y]", "es"), button("[N]", "o"));
++    const GAP: u16 = 4;
++    let (yes_w, no_w) = (yes.width() as u16, no.width() as u16);
++    let row = inner.y + 3;
++    if row >= inner.bottom() || inner.width < yes_w + GAP + no_w {
++        app.confirm_button_areas = None;
++        return;
++    }
++    let left = inner.x + (inner.width - (yes_w + GAP + no_w)) / 2;
++    let yes_area = Rect::new(left, row, yes_w, 1);
++    let no_area = Rect::new(left + yes_w + GAP, row, no_w, 1);
++    frame.render_widget(Paragraph::new(yes), yes_area);
++    frame.render_widget(Paragraph::new(no), no_area);
++    app.confirm_button_areas = Some((yes_area, no_area));
+ }
+ 
+ #[cfg(test)]
+diff --git a/src/ui/diff_unified.rs b/src/ui/diff_unified.rs
+index 80653c9..0985e70 100644
+--- a/src/ui/diff_unified.rs
++++ b/src/ui/diff_unified.rs
+@@ -3224,4 +3224,55 @@ mod remote_comments_snapshot_tests {
+         assert!(app.editing_comment_id.is_some(), "edits, not a new comment");
+         assert_eq!(app.comment_buffer, "by mouse");
+     }
++
++    #[test]
++    fn should_answer_the_confirm_dialog_by_clicking_its_buttons() {
++        let mut app = app_with_saved_comment();
++        let (x, y, _) = app.comment_delete_buttons[0];
++        click(&mut app, (x, y));
++        let _ = draw(&mut app);
++        let (yes, no) = app.confirm_button_areas.expect("dialog draws its buttons");
++        click(&mut app, (no.x, no.y));
++        assert_eq!(app.input_mode, InputMode::Normal, "[N]o closes it");
++        assert_eq!(saved_comments(&app), 1, "[N]o keeps the comment");
++
++        let _ = draw(&mut app);
++        let (x, y, _) = app.comment_delete_buttons[0];
++        click(&mut app, (x, y));
++        let _ = draw(&mut app);
++        click(&mut app, (yes.x + yes.width - 1, yes.y));
++        assert_eq!(app.input_mode, InputMode::Normal, "[Y]es closes it");
++        assert_eq!(saved_comments(&app), 0, "[Y]es deletes the comment");
++        assert!(!app.should_quit);
++    }
++
++    #[test]
++    fn should_not_answer_the_quit_prompt_on_a_click_beside_its_buttons() {
++        let mut app = make_revision_app(vec![wrapping_diff_file(2)]);
++        app.enter_confirm_mode(crate::app::ConfirmAction::CopyAndQuit);
++        let buffer = draw(&mut app);
++        let (yes, no) = app.confirm_button_areas.expect("dialog draws its buttons");
++        assert_eq!(buffer[(yes.x, yes.y)].symbol(), "[");
++        assert_eq!(buffer[(no.x + 1, no.y)].symbol(), "N");
++        for at in [(yes.x - 1, yes.y), (no.right(), no.y), (yes.x, yes.y - 1)] {
++            click(&mut app, at);
++            assert_eq!(
++                app.input_mode,
++                InputMode::Confirm,
++                "a click at {at:?} answered"
++            );
++            assert!(!app.should_quit, "a click at {at:?} quit");
++        }
++    }
++
++    #[test]
++    fn should_forget_the_confirm_buttons_once_the_dialog_closes() {
++        let mut app = make_revision_app(vec![wrapping_diff_file(2)]);
++        app.enter_confirm_mode(crate::app::ConfirmAction::DeleteComment);
++        let _ = draw(&mut app);
++        assert!(app.confirm_button_areas.is_some());
++        app.exit_confirm_mode();
++        let _ = draw(&mut app);
++        assert_eq!(app.confirm_button_areas, None);
++    }
+ }

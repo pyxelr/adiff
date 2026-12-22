@@ -1,0 +1,222 @@
+#!/bin/bash
+# adiff's tests: the hook, the list, the scan for uncommitted changes, the viewers and reviewing in
+# tuicr (through a stand-in), all in a throwaway folder with Rex switched off. Run: tests/run.sh
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd -P)
+adiff=$here/bin/adiff
+hook=$here/hooks/claude-code.sh
+
+tmp=$(mktemp -d)
+tmp=$(cd "$tmp" && pwd -P)
+trap 'rm -rf "$tmp"' EXIT
+# Rex and tuicr off: diffs come out as text, and the tuicr tests use a stand-in
+export ADIFF_DIR=$tmp/data ADIFF_NOISE='/nonexistent/*' ADIFF_REX="" ADIFF_TUICR="" ADIFF_SCAN_TTL=0 XDG_CONFIG_HOME=$tmp/config
+unset REX_SERVER REX_BLOCK ADIFF_SCAN_ROOTS ADIFF_GIT_VIEWER ADIFF_SCAN ADIFF_SCAN_DEPTH
+export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+
+pass=0 fail=0
+ok() { pass=$((pass + 1)); printf '  ok    %s\n' "$1"; }
+no() { fail=$((fail + 1)); printf '  FAIL  %s\n' "$1"; [ -n "${2:-}" ] && printf '%s\n' "$2" | sed 's/^/        /'; }
+has() { if grep -qF -- "$2" <<<"$3"; then ok "$1"; else no "$1" "expected to find: $2"$'\n'"in:"$'\n'"$3"; fi; }
+lacks() { if grep -qF -- "$2" <<<"$3"; then no "$1" "did not expect: $2"$'\n'"in:"$'\n'"$3"; else ok "$1"; fi; }
+
+# hook_event <event> <session> <tool> <file> <cwd> [prompt]: run the hook as Claude Code would
+hook_event() {
+  jq -nc --arg e "$1" --arg s "$2" --arg t "$3" --arg f "$4" --arg c "$5" --arg p "${6:-}" \
+    '{hook_event_name: $e, session_id: $s, tool_name: $t, tool_input: {file_path: $f}, cwd: $c, prompt: $p}' | "$hook"
+}
+
+repo() {  # repo <path>: a repo with one committed file, a.txt
+  mkdir -p "$1" && git -C "$1" init -q && printf 'one\n' >"$1/a.txt" && git -C "$1" add a.txt &&
+    git -C "$1" commit -qm init
+}
+
+echo "the command line"
+mkdir -p "$tmp/bin" && ln -s "$adiff" "$tmp/bin/adiff"  # as a package manager links it
+out=$("$tmp/bin/adiff" --version)
+has "--version prints the version" "adiff $(sed -n 's/^version=//p' "$adiff")" "$out"
+out=$("$tmp/bin/adiff" --help)
+has "--help, run through a symlink, prints the usage" "adiff send      paste text" "$out"
+lacks "and stops before the code" "version=" "$out"
+
+echo "notes outside git"
+note=$tmp/notes/todo.md
+mkdir -p "$tmp/notes" && printf 'first line\n' >"$note"
+hook_event UserPromptSubmit s1 "" "" "$tmp" "add a second line"
+hook_event PreToolUse s1 Edit "$note" "$tmp"
+printf 'first line\nsecond line\n' >"$note"
+hook_event PostToolUse s1 Edit "$note" "$tmp"
+out=$("$adiff" --list)
+has "a recorded note is listed" "/notes/todo.md" "$out"
+has "with its edit count" "1 edit" "$out"
+out=$("$adiff" 1)
+has "its diff shows the added line" "second line" "$out"
+out=$("$adiff" 1 -l)
+has "the prompt that touched it is listed" "add a second line" "$out"
+"$adiff" reset 1 >/dev/null
+out=$("$adiff" 1)
+has "after a reset the note is unchanged" "unchanged since its baseline" "$out"
+
+echo "repos, recorded by the hook"
+repo "$tmp/work/alpha"
+printf 'one\ntwo\n' >"$tmp/work/alpha/a.txt"
+hook_event PostToolUse s1 Edit "$tmp/work/alpha/a.txt" "$tmp/work/alpha"
+hook_event PostToolUse s1 Edit "$tmp/work/alpha/a.txt" "$tmp/work/alpha"
+out=$(ADIFF_SCAN=0 "$adiff" --list)
+has "an edited repo is listed once, with both edits" "2 edits" "$out"
+repo "$tmp/work/beta"
+hook_event PostToolUse s1 Bash "" "$tmp/work/beta"
+out=$(ADIFF_SCAN=0 "$adiff" --list)
+lacks "a clean repo touched by Bash is not listed" "/work/beta" "$out"
+printf 'changed by a script\n' >"$tmp/work/beta/a.txt"
+hook_event PostToolUse s1 Bash "" "$tmp/work/beta"
+out=$(ADIFF_SCAN=0 "$adiff" --list)
+has "a repo a Bash command changed is listed" "/work/beta" "$out"
+repo "$tmp/work/gamma"
+printf 'one\nlater\n' >"$tmp/work/gamma/a.txt"
+hook_event PostToolUse s1 Edit "$tmp/work/gamma/a.txt" "$tmp/work/gamma"
+git -C "$tmp/work/gamma" commit -qam "the agent commits its work"
+out=$(ADIFF_SCAN=0 "$adiff" --list)
+lacks "a repo whose recorded edits are all committed is not listed" "/work/gamma" "$out"
+has "(the others still are)" "/work/beta" "$out"
+out=$(ADIFF_SCAN=0 "$adiff" 2>&1)
+lacks "adiff opens a change that is left, not the committed repo" "no uncommitted changes" "$out"
+has "(it shows that change)" "a.txt" "$out"
+
+echo "repos with uncommitted changes, found without a hook"
+repo "$tmp/scan/one/dirty"
+repo "$tmp/scan/one/clean"
+repo "$tmp/scan/.hidden/repo"
+repo "$tmp/scan/a/b/c/d/too-deep"
+printf 'edited by any agent\n' >>"$tmp/scan/one/dirty/a.txt"
+printf 'x\n' >>"$tmp/scan/.hidden/repo/a.txt"
+printf 'x\n' >>"$tmp/scan/a/b/c/d/too-deep/a.txt"
+out=$(ADIFF_SCAN_ROOTS=$tmp/scan "$adiff" --list)
+has "a dirty repo below a scanned folder is listed" "/scan/one/dirty" "$out"
+has "as uncommitted, found by the scan" "uncommitted" "$out"
+lacks "a clean repo is not" "/scan/one/clean" "$out"
+lacks "a repo in a hidden folder is not" "/.hidden/" "$out"
+lacks "a repo deeper than ADIFF_SCAN_DEPTH is not" "too-deep" "$out"
+out=$(ADIFF_SCAN_ROOTS=$tmp/scan ADIFF_SCAN_DEPTH=5 "$adiff" --list)
+has "ADIFF_SCAN_DEPTH reaches deeper" "too-deep" "$out"
+out=$(ADIFF_SCAN_ROOTS=$tmp/scan/one/dirty/sub "$adiff" --list)
+lacks "a missing folder is skipped" "/scan/one/dirty" "$out"
+mkdir -p "$tmp/scan/one/dirty/sub"
+out=$(ADIFF_SCAN_ROOTS=$tmp/scan/one/dirty/sub "$adiff" --list)
+has "a folder inside a repo scans that repo" "/scan/one/dirty" "$out"
+repo "$tmp/scan/one/deleted"
+rm "$tmp/scan/one/deleted/a.txt"
+out=$(ADIFF_SCAN_ROOTS=$tmp/scan "$adiff" --list)
+has "a repo whose only change is a deletion is listed" "/scan/one/deleted" "$out"
+out=$(ADIFF_SCAN_ROOTS=$tmp/work "$adiff" --list)
+n=$(grep -c "/work/alpha" <<<"$out")
+if [ "$n" = 1 ]; then ok "a repo both recorded and scanned is one row"; else no "a repo both recorded and scanned is one row" "$out"; fi
+has "keeping the hook's edit count" "2 edits" "$out"
+out=$(ADIFF_SCAN_ROOTS=$tmp/scan "$adiff" rm 1 2>&1)
+has "rm on a scanned repo explains why it stays" "uncommitted changes" "$out"
+
+echo "showing a repo"
+view=$tmp/viewer
+# shellcheck disable=SC2016  # $1 belongs to the stub viewer, not to this script
+printf '#!/bin/sh\necho "VIEW $1"\n' >"$view" && chmod +x "$view"
+out=$(ADIFF_GIT_VIEWER=$view "$adiff" "$tmp/work/alpha")
+has "ADIFF_GIT_VIEWER gets the repo" "VIEW $tmp/work/alpha" "$out"
+bin=$tmp/bin && mkdir -p "$bin"
+for t in git jq awk sed sort grep head tail cut tr shasum stat date dirname basename mktemp cat ls find xargs diff less mkdir rm mv touch cp wc column readlink; do
+  p=$(command -v "$t") && ln -sf "$p" "$bin/$t"
+done
+printf 'new file\n' >"$tmp/work/alpha/new.txt"
+out=$(PATH=$bin "$adiff" "$tmp/work/alpha")
+has "without a viewer, git diff shows the edit" "+two" "$out"
+has "and new untracked files" "+new file" "$out"
+mkdir -p "$tmp/work/alpha/runs/run-1" && printf 'log\n' >"$tmp/work/alpha/runs/run-1/out.log" && ln -s run-1 "$tmp/work/alpha/runs/latest"
+out=$(PATH=$bin "$adiff" "$tmp/work/alpha" 2>&1)
+lacks "a new symlink to a folder is shown without an error" "Could not access" "$out"
+has "as a link to that folder" "+run-1" "$out"
+has "(the folder's files are still shown)" "+log" "$out"
+out=$(PATH=$bin "$adiff" "$tmp/scan/one/clean")
+has "a clean repo says so" "no uncommitted changes" "$out"
+
+echo "agents and send outside Rex"
+out=$("$adiff" agents 2>&1)
+has "agents explains that it needs Rex" "not in a Rex terminal" "$out"
+out=$(echo hi | "$adiff" send 2>&1)
+has "send explains that it needs Rex" "not in a Rex terminal" "$out"
+
+echo "reviewing in tuicr"
+# a stand-in tuicr: records where it ran, its arguments and the diff it was given on stdin, names
+# its session on stderr as tuicr does, and prints $STUB_REVIEW (the export) to stdout
+stub=$tmp/tuicr
+# shellcheck disable=SC2016  # the stand-in expands these
+printf '#!/bin/sh
+if [ "$1" = review ]; then printf "%%s\n" "$@" >"%s/tui.clear"; exit 0; fi
+{ pwd; printf "%%s\n" "$@"; } >"%s/tui.args"
+for a; do [ "$a" = --stdin ] && cat >"%s/tui.stdin"; done
+echo "tuicr-session: stub@main/worktree/abc" >&2
+[ -n "${STUB_WARN:-}" ] && echo "$STUB_WARN" >&2
+echo "tuicr-summary: reviewed 0/1 files, 1 comment added" >&2
+[ -n "$STUB_REVIEW" ] && printf "%%s\n" "$STUB_REVIEW"
+exit 0
+' "$tmp" "$tmp" "$tmp" >"$stub"
+chmod +x "$stub"
+review=$'## Local tuicr Comments\n\n1. `a.txt:2` - Keep the old wording'
+out=$(ADIFF_TUICR=$stub STUB_REVIEW=$review "$adiff" "$tmp/work/alpha" 2>&1)
+args=$(cat "$tmp/tui.args")
+if [ "$(head -1 <<<"$args")" = "$tmp/work/alpha" ]; then ok "tuicr runs in the repo"; else no "tuicr runs in the repo" "$args"; fi
+if grep -qx -- -w <<<"$args"; then ok "on its uncommitted changes (-w)"; else no "on its uncommitted changes (-w)" "$args"; fi
+if grep -qx -- --stdout <<<"$args"; then ok "exporting to adiff, not the clipboard"; else no "exporting to adiff, not the clipboard" "$args"; fi
+has "outside Rex, the review is kept in a file" "your review is in $ADIFF_DIR/reviews/" "$out"
+
+# the tuicr that ships with adiff (a brew install builds one into <install>/tuicr/bin) is used when
+# ADIFF_TUICR is not set, ahead of any tuicr on PATH; ADIFF_TUICR still wins
+inst=$tmp/inst
+mkdir -p "$inst/bin" "$inst/tuicr/bin" "$tmp/pathbin"
+cp "$adiff" "$inst/bin/adiff" && ln -s "$here/lib" "$inst/lib"
+printf '#!/bin/sh\necho bundled >"%s/which"\n' "$tmp" >"$inst/tuicr/bin/tuicr"
+printf '#!/bin/sh\necho onpath >"%s/which"\n' "$tmp" >"$tmp/pathbin/tuicr"
+chmod +x "$inst/tuicr/bin/tuicr" "$tmp/pathbin/tuicr"
+rm -f "$tmp/which"
+(unset ADIFF_TUICR; PATH="$tmp/pathbin:$PATH" "$inst/bin/adiff" "$tmp/work/alpha" >/dev/null 2>&1)
+has "the tuicr that ships with adiff is used by default" "bundled" "$(cat "$tmp/which" 2>/dev/null)"
+rm -f "$tmp/which"
+(unset ADIFF_TUICR; PATH="$tmp/pathbin:$PATH" "$adiff" "$tmp/work/alpha" >/dev/null 2>&1)
+has "without one, the tuicr on PATH is" "onpath" "$(cat "$tmp/which" 2>/dev/null)"
+rm -f "$tmp/which"
+(ADIFF_TUICR=$tmp/pathbin/tuicr "$inst/bin/adiff" "$tmp/work/alpha" >/dev/null 2>&1)
+has "ADIFF_TUICR beats the one that ships with adiff" "onpath" "$(cat "$tmp/which" 2>/dev/null)"
+if grep -q 'tuicr-session\|tuicr-summary' <<<"$out"; then no "tuicr's session lines stay out of sight" "$out"; else ok "tuicr's session lines stay out of sight"; fi
+saved=$(sed -n 's/.*your review is in \(.*\) (from a Rex.*/\1/p' <<<"$out")
+if [ "$(cat "$saved" 2>/dev/null)" = "Worktree: $tmp/work/alpha"$'\n\n'"$review" ]; then ok "headed by the worktree, so the agent knows which repo"; else no "headed by the worktree, so the agent knows which repo" "$(cat "$saved" 2>&1)"; fi
+if [ ! -e "$tmp/tui.clear" ]; then ok "a review not sent keeps its comments in tuicr"; else no "a review not sent keeps its comments in tuicr" "$(cat "$tmp/tui.clear")"; fi
+if find "$ADIFF_DIR/reviews" -name '*.err' | grep -q .; then no "no stderr file is left behind"; else ok "no stderr file is left behind"; fi
+n=$(find "$ADIFF_DIR/reviews" -type f | wc -l | tr -d ' ')
+out=$(ADIFF_TUICR=$stub STUB_REVIEW="" "$adiff" "$tmp/work/alpha" 2>&1)
+if [ -z "$out" ] && [ "$(find "$ADIFF_DIR/reviews" -type f | wc -l | tr -d ' ')" = "$n" ]; then ok "quitting without exporting keeps nothing and says nothing"; else no "quitting without exporting keeps nothing and says nothing" "$out"; fi
+out=$(ADIFF_TUICR=$stub STUB_REVIEW="" STUB_WARN="Error: something broke" "$adiff" "$tmp/work/alpha" 2>&1)
+has "tuicr's own errors still show" "Error: something broke" "$out"
+rm -f "$tmp/tui.args"
+out=$(ADIFF_TUICR=$stub "$adiff" "$tmp/scan/one/clean")
+has "a clean repo says so" "no uncommitted changes" "$out"
+if [ ! -e "$tmp/tui.args" ]; then ok "without opening tuicr"; else no "without opening tuicr"; fi
+out=$(ADIFF_TUICR=$stub ADIFF_GIT_VIEWER=$view "$adiff" "$tmp/work/alpha")
+has "ADIFF_GIT_VIEWER still wins over tuicr" "VIEW $tmp/work/alpha" "$out"
+printf 'first line\nsecond line\nthird line\n' >"$note"
+out=$(ADIFF_TUICR=$stub STUB_REVIEW=$'1. `todo.md:3` - Drop this' "$adiff" "$note" 2>&1)
+args=$(cat "$tmp/tui.args")
+if [ "$(head -1 <<<"$args")" = "$(dirname "$note")" ]; then ok "a note opens in its own folder"; else no "a note opens in its own folder" "$args"; fi
+has "with its diff on stdin" "--stdin" "$args"
+diff_in=$(cat "$tmp/tui.stdin")
+has "headed the git way, under its own name" "diff --git a/todo.md b/todo.md" "$diff_in"
+if grep -qx '+third line' <<<"$diff_in" && ! grep -q '^-' <<<"$(tail -n +4 <<<"$diff_in")"; then ok "between its baseline and now"; else no "between its baseline and now" "$diff_in"; fi
+saved=$(sed -n 's/.*your review is in \(.*\) (from a Rex.*/\1/p' <<<"$out")
+has "its review is headed by the file" "File: $note" "$(cat "$saved" 2>&1)"
+hook_event PreToolUse s1 Write "$tmp/notes/fresh.md" "$tmp"
+printf 'brand new\n' >"$tmp/notes/fresh.md"
+hook_event PostToolUse s1 Write "$tmp/notes/fresh.md" "$tmp"
+ADIFF_TUICR=$stub STUB_REVIEW="" "$adiff" "$tmp/notes/fresh.md" >/dev/null
+diff_in=$(cat "$tmp/tui.stdin")
+if grep -qx 'new file mode 100644' <<<"$diff_in" && grep -qx '+brand new' <<<"$diff_in"; then ok "a new note shows as an added file"; else no "a new note shows as an added file" "$diff_in"; fi
+
+echo
+echo "$pass passed, $fail failed"
+[ "$fail" = 0 ]

@@ -1,0 +1,680 @@
+#!/bin/bash
+# adiff (agentic diff): review what your coding agents changed, from any directory, and send the review back.
+#   adiff           the most recent change, in tuicr: comment on lines (c), export (y), and pick the
+#                   agent that gets your comments; :q quits (without tuicr: the diff in delta)
+#   adiff <n>       the n-th most recent change, numbered as in --list (adiff 1 = adiff)
+#   adiff <n> <k>   a note's change from the k-th most recent prompt that touched it (1 = last prompt)
+#   adiff <n> -l    list those prompts, newest first
+#   adiff -l        pick from recent changes with fzf: enter opens, ctrl-p picks a prompt, ctrl-r
+#                   resets the note's baseline, ctrl-x removes the row, esc quits (q returns to the list)
+#   adiff rm <n>    remove change n (as numbered in --list) from the list; "adiff rm all" clears it
+#   adiff reset <n> make a note's current content its new baseline, so the next diff shows only
+#   (or: adiff r)   what changes from now on ("adiff reset all" does every note)
+#   adiff --list    print recent changes
+#   adiff <path>    a git repo (or a path inside one), or a snapshotted file
+#   adiff agents    list the agent panes a review can go to (--json: one JSON object per line)
+#   adiff send      paste text (stdin, else the clipboard) into an agent pane you pick, unsubmitted
+#                   (--to <id> skips the picker, --force sends to an agent waiting at a prompt)
+#   adiff --version print the version
+#
+# Changes come from two places. An agent hook (hooks/claude-code.sh) records each edit as it happens,
+# with per-prompt history for files outside git. And every git repo with uncommitted changes in or
+# below the folder of an agent pane (any agent, no hook needed) is listed too, newest change first.
+#
+# A review goes to an agent pane in Rex, pasted into its input without pressing Enter. One you do
+# not send stays in a file under $ADIFF_DIR/reviews.
+#
+# Settings (environment):
+#   ADIFF_DIR          where the hook's records live (default ~/.cache/adiff)
+#   ADIFF_GIT_VIEWER   a command to show a repo instead, given its path (no comments to send then)
+#   ADIFF_SCAN         0 lists only what the hook recorded
+#   ADIFF_SCAN_ROOTS   more folders to scan, separated by ":"
+#   ADIFF_SCAN_DEPTH   how deep to look for repos below a folder that is not one (default 3)
+#   ADIFF_SCAN_TTL     seconds a scan is reused (default 15)
+#   ADIFF_TUICR        the tuicr command (default: the one that ships with adiff, else tuicr on PATH;
+#                      empty: show diffs in delta)
+#   ADIFF_REX          the rex command (default: rex on PATH, used when running inside Rex)
+#   ADIFF_SESSIONS     only offer (and scan the repos of) agents in these Rex sessions, separated by ":"
+
+version=0.1.0
+
+dir=${ADIFF_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/adiff}
+reg=$dir/registry.tsv
+max_age_days=30
+
+# the adiff checkout this script lives in, through any symlinks (lib/ holds the Rex glue)
+src=${BASH_SOURCE[0]}
+while [ -L "$src" ]; do
+  link=$(readlink "$src")
+  case $link in /*) src=$link ;; *) src=$(dirname "$src")/$link ;; esac
+done
+root=$(cd "$(dirname "$src")/.." && pwd -P)
+lib=$root/lib
+
+die() { echo "adiff: $*" >&2; exit 1; }
+
+snapshot_of() {
+  local h
+  h=$(printf %s "$1" | shasum | cut -c1-16)
+  # the newest copy wins, and every name in the path is a session id or a hex hash, so ls is safe
+  # shellcheck disable=SC2012
+  ls -dt "$dir"/snapshots/*/"$h" 2>/dev/null | head -1
+}
+
+# --- Rex -----------------------------------------------------------------------------------------
+
+rex_bin() { printf %s "${ADIFF_REX-$(command -v rex 2>/dev/null)}"; }
+
+# inside a Rex terminal (or pointed at a Rex server) with the rex command at hand
+in_rex() { [ -n "${REX_SERVER:-}${REX_BLOCK:-}" ] && [ -n "$(rex_bin)" ]; }
+
+# rex_agents [worktree]: the agent panes, one JSON object per line, the closest to worktree first
+# (only those in the sessions ADIFF_SESSIONS names, when set)
+rex_agents() {
+  local rex out
+  rex=$(rex_bin)
+  out=$(jq -nc --arg lib "$lib" --arg self "${REX_BLOCK:-}" --arg wt "${1:-}" '{lib: $lib, self: $self, worktree: $wt}' |
+    "$rex" "do" "$lib/rex/agents.lua" --args -) || return
+  [ -n "$out" ] || return 0
+  if [ -n "${ADIFF_SESSIONS:-}" ]; then
+    jq -c --arg only "$ADIFF_SESSIONS" 'select(.session as $s | $only | split(":") | index($s))' <<<"$out"
+  else
+    printf '%s\n' "$out"
+  fi
+}
+
+agents_json() {
+  in_rex || return 0
+  rex_agents "${1:-}"
+}
+
+# --- scanning for uncommitted changes ------------------------------------------------------------
+
+# mtime <path>...: each path's modification time in epoch seconds (GNU or BSD stat)
+mtime() {
+  if stat --version >/dev/null 2>&1; then stat -c %Y "$@"; else stat -f %m "$@"; fi
+}
+
+# scan_repo <repo>: "<newest change, epoch>\t<repo>" when the repo has uncommitted changes. A
+# deleted file has no time of its own, so its folder's (which the deletion touched) stands in.
+scan_repo() {
+  local r=$1 entry st path paths=()
+  while IFS= read -r -d '' entry; do
+    st=${entry:0:2}
+    path=$r/${entry:3}
+    [[ $st == R* || $st == C* ]] && IFS= read -r -d '' _
+    if [ -e "$path" ] || [ -L "$path" ]; then paths+=("$path"); else paths+=("$(dirname "$path")"); fi
+    [ ${#paths[@]} -ge 400 ] && break
+    # GIT_OPTIONAL_LOCKS=0: a scan must never take the index lock from an agent's own git command
+  done < <(GIT_OPTIONAL_LOCKS=0 git -C "$r" -c core.quotepath=off status --porcelain=v1 -z --untracked-files=all 2>/dev/null)
+  [ ${#paths[@]} -gt 0 ] || return 0
+  mtime "${paths[@]}" 2>/dev/null | sort -n | tail -1 | awk -v r="$r" 'NF { print $1 "\t" r }'
+}
+
+# scan_roots: the folders of the agent panes, then ADIFF_SCAN_ROOTS, one per line, each once
+scan_roots() {
+  {
+    agents_json | jq -r '.cwd // empty' 2>/dev/null
+    [ -n "${ADIFF_SCAN_ROOTS:-}" ] && tr ':' '\n' <<<"$ADIFF_SCAN_ROOTS"
+  } | awk 'NF && !seen[$0]++'
+}
+
+# repos_of <folder>: the repo the folder is in, else the repos below it, skipping hidden folders,
+# node_modules and ~/Library
+repos_of() {
+  local top
+  [ -d "$1" ] || return 0
+  if top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null); then
+    printf '%s\n' "$top"
+    return 0
+  fi
+  find "$1" -mindepth 1 -maxdepth "$((${ADIFF_SCAN_DEPTH:-3} + 1))" \
+    \( -name .git -print -prune \) -o \
+    \( \( -name '.*' -o -name node_modules -o -path "$HOME/Library" \) -prune \) 2>/dev/null |
+    sed 's|/\.git$||'
+}
+
+# scan_rows: a row per repo with uncommitted changes, from a cache younger than ADIFF_SCAN_TTL
+# seconds that was made for the same folders
+scan_rows() {
+  [ "${ADIFF_SCAN:-1}" = 0 ] && return 0
+  local roots key cache=$dir/scan.tsv now cut
+  roots=$(scan_roots)
+  [ -n "$roots" ] || return 0
+  key=$(printf '%s\n' "$roots" | shasum | cut -c1-16)
+  now=$(date +%s)
+  if [ -f "$cache" ] && [ "$(head -1 "$cache")" = "$key" ] &&
+    [ $((now - $(mtime "$cache"))) -lt "${ADIFF_SCAN_TTL:-15}" ]; then
+    tail -n +2 "$cache"
+    return 0
+  fi
+  cut=$((now - max_age_days * 86400))
+  mkdir -p "$dir" 2>/dev/null
+  {
+    echo "$key"
+    printf '%s\n' "$roots" | while IFS= read -r r; do repos_of "$r"; done | awk '!seen[$0]++' |
+      tr '\n' '\0' | xargs -0 -n 1 -P 8 "$root/bin/adiff" __scan-repo |
+      awk -F'\t' -v OFS='\t' -v cut="$cut" '$1 >= cut { print "git", $2, 0, $1, "-", "scan" }'
+  } >"$cache.$$" && mv "$cache.$$" "$cache"
+  tail -n +2 "$cache"
+}
+
+# --- the list of changes -------------------------------------------------------------------------
+
+# hook_rows: what the hook recorded, for repos and files that still exist
+hook_rows() {
+  [ -s "$reg" ] || return 0
+  while IFS=$'\t' read -r kind target count ts sid; do
+    case $kind in
+      git) [ -e "$target/.git" ] || continue ;;
+      file) [ -e "$target" ] && [ -n "$(snapshot_of "$target")" ] || continue ;;
+      *) continue ;;
+    esac
+    printf '%s\t%s\t%s\t%s\t%s\thook\n' "$kind" "$target" "$count" "$ts" "${sid:--}"
+  done <"$reg"
+}
+
+# rows: kind, target, edits, time, session, source (hook or scan), newest first; a repo both
+# recorded and scanned is one row, with the hook's count and the later of the two times. No field
+# is ever empty ("-" stands in), since `read` with a tab IFS would merge an empty one away.
+rows() {
+  local all hooked dirty=""
+  all=$({ hook_rows; scan_rows; } | awk -F'\t' -v OFS='\t' '
+    {
+      k = $1 FS $2
+      if (!(k in ts)) { order[++n] = k; kind[k] = $1; target[k] = $2 }
+      if ($6 == "hook") { count[k] = $3; sid[k] = $5; src[k] = "hook" } else { scanned[k] = 1; if (src[k] == "") src[k] = "scan" }
+      if ($4 > ts[k]) ts[k] = $4
+    }
+    END { for (i = 1; i <= n; i++) { k = order[i]; print kind[k], target[k], count[k] + 0, ts[k], (sid[k] == "" ? "-" : sid[k]), src[k], (k in scanned) } }
+  ')
+  [ -n "$all" ] || return 0
+  # A repo the hook recorded has nothing to show once its changes are committed (or it is gone):
+  # keep only those that still have uncommitted changes. The scan's repos always do, so only the
+  # repos it did not find are checked (field 7: found by the scan).
+  hooked=$(awk -F'\t' '$1 == "git" && !$7 { print $2 }' <<<"$all")
+  [ -n "$hooked" ] &&
+    dirty=$(tr '\n' '\0' <<<"$hooked" | xargs -0 -n 1 -P 8 "$root/bin/adiff" __scan-repo | cut -f2)
+  # through the environment: macOS awk refuses a -v value that holds a newline
+  dirty=$dirty awk -F'\t' '
+    BEGIN { n = split(ENVIRON["dirty"], d, "\n"); for (i = 1; i <= n; i++) left[d[i]] = 1 }
+    $1 != "git" || $7 || ($2 in left)
+  ' <<<"$all" | cut -f1-6 | sort -t$'\t' -k4,4nr
+}
+
+fmt() {
+  awk -F'\t' -v now="$(date +%s)" -v home="$HOME" '{
+    t = $2; if (index(t, home) == 1) t = "~" substr(t, length(home) + 1)
+    a = now - $4; if (a < 0) a = 0
+    u = a < 3600 ? int(a / 60) "m" : (a < 86400 ? int(a / 3600) "h" : int(a / 86400) "d")
+    what = $6 == "scan" ? "uncommitted" : $3 " " ($3 == 1 ? "edit" : "edits")
+    who = $6 == "scan" ? "scan" : substr($5, 1, 8)
+    printf "%s\t%s\t%-5s %-56s %-11s %4s ago  %s\n", $1, $2, ($1 == "git" ? "repo" : "note"), t, what, u, who
+  }'
+}
+
+# remove entries from the registry only (files and snapshots are left alone; an entry comes
+# back if the agent edits that file again, and a scanned repo while it has uncommitted changes)
+forget() {
+  local lock=$dir/.lock tmp
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    mkdir "$lock" 2>/dev/null && break
+    sleep 0.1
+  done
+  touch "$reg"
+  tmp=$(mktemp "$dir/reg.XXXXXX") || { rmdir "$lock" 2>/dev/null; return 1; }
+  if [ "$1" = --all ]; then
+    : >"$tmp"
+  else
+    awk -F'\t' -v OFS='\t' -v k="$1" -v t="$2" '!($1 == k && $2 == t)' "$reg" >"$tmp"
+  fi
+  mv "$tmp" "$reg"
+  rmdir "$lock" 2>/dev/null
+}
+
+confirm() {  # confirm <-y|""> <question>
+  [ "${1:-}" = -y ] && return 0
+  [ -t 0 ] || { echo "adiff: needs a terminal (or -y)" >&2; return 1; }
+  read -r -p "adiff: $2 [y/N] " ans
+  [ "$ans" = y ] || [ "$ans" = Y ]
+}
+
+# a note's baseline is the snapshot taken before its first edit; resetting copies the file's
+# current content over it (git repos have no baseline of ours, git keeps that)
+reset_baseline() {
+  local f=$1 s
+  s=$(snapshot_of "$f")
+  [ -n "$s" ] || { echo "adiff: no snapshot of $f" >&2; return 1; }
+  [ -e "$f" ] || { echo "adiff: $f no longer exists" >&2; return 1; }
+  cp -p "$f" "$s/content" && rm -f "$s/new" && touch "$s"
+}
+
+# --- showing a change ----------------------------------------------------------------------------
+
+# the tuicr command, or nothing when it is not installed (ADIFF_TUICR="" turns it off): the one
+# that ships with adiff (a brew install builds it into tuicr/bin, with the patches in
+# tuicr-patches/), else the one on PATH
+tuicr_bin() {
+  if [ -n "${ADIFF_TUICR+set}" ]; then
+    printf %s "$ADIFF_TUICR"
+  elif [ -x "$root/tuicr/bin/tuicr" ]; then
+    printf %s "$root/tuicr/bin/tuicr"
+  else
+    printf %s "$(command -v tuicr 2>/dev/null)"
+  fi
+}
+
+# page: show a diff on stdin in delta, else less, else as is
+page() {
+  local paging=never
+  [ -t 1 ] && paging=always
+  if command -v delta >/dev/null; then
+    delta --paging="$paging"
+  elif [ "$paging" = always ]; then
+    less -R
+  else
+    cat
+  fi
+}
+
+# note_diff <before> <after> <name>: the change as a git-style diff of <name>, which tuicr reads
+note_diff() {
+  printf 'diff --git a/%s b/%s\n' "$3" "$3"
+  [ "$1" = /dev/null ] && echo 'new file mode 100644'
+  diff -u --label "a/$3" --label "b/$3" "$1" "$2"
+}
+
+# render <before> <after> <file> <heading>: the change between two versions of a file, in tuicr
+# (comment, export with y, and adiff offers the review to an agent) or as a diff in delta; returns 2
+# when the versions are identical. Either version may be /dev/null (the file did not exist).
+render() {
+  diff -q "$1" "$2" >/dev/null 2>&1 && return 2
+  if [ -n "$(tuicr_bin)" ]; then
+    note_diff "$1" "$2" "$(basename "$3")" | review "File: $3" "$(dirname "$3")" --stdin
+    return 0
+  fi
+  { echo "$4"; diff -u --label "a$3" --label "b$3" "$1" "$2"; } | page
+  return 0
+}
+
+# review <heading> <dir> <tuicr args...>: tuicr, run in <dir>. When you export (y), adiff puts
+# <heading> (Worktree: or File:, so the agent knows what the comments are about) above the review
+# and offers it to an agent. Once sent, the comments are cleared from tuicr's saved session so the
+# next review starts clean; a review not sent stays in a file under $dir/reviews and in tuicr.
+review() {
+  local heading=$1 at=$2 f err slug
+  shift 2
+  mkdir -p "$dir/reviews"
+  f=$dir/reviews/$(date +%Y%m%d-%H%M%S)-$$.md
+  err=$f.err
+  # tuicr draws on the terminal; --stdout makes y print the review instead of copying it, and
+  # stderr names the session (a "tuicr-session: <slug>" line), so keep it and pass on the rest
+  (cd "$at" && "$(tuicr_bin)" --no-update-check --stdout "$@" >"$f" 2>"$err")
+  slug=$(sed -n 's/^tuicr-session: //p' "$err" | tail -1)
+  grep -v '^tuicr-session: \|^tuicr-summary: ' "$err" >&2
+  rm -f "$err"
+  if [ ! -s "$f" ]; then
+    rm -f "$f"
+    return 0
+  fi
+  printf '%s\n\n%s\n' "$heading" "$(cat "$f")" >"$f.tmp" && mv "$f.tmp" "$f"
+  offer "$f" || return 0
+  [ -n "$slug" ] && (cd "$at" && "$(tuicr_bin)" review clearc --session "$slug" --repo . >/dev/null 2>&1)
+  return 0
+}
+
+# offer <review file>: paste it into an agent you pick; kept when you cancel or the send fails.
+# Returns 0 only when the review was sent.
+offer() {
+  local f=$1 at
+  at=${f/#$HOME/\~}
+  if ! in_rex; then
+    echo "adiff: your review is in $at (from a Rex terminal, adiff send < that file pastes it into an agent)"
+    return 1
+  fi
+  deliver "$(cat "$f")" "" false "your review: paste it into an agent's input, unsubmitted (esc: keep it in a file)"
+  case $? in
+    0) rm -f "$f"; return 0 ;;
+    1) echo "adiff: not sent; your review is in $at (adiff send < that file sends it later)" ;;
+    3) echo "adiff: your review is in $at (adiff send --force < that file sends it anyway)" ;;
+    *) echo "adiff: your review is in $at" ;;
+  esac
+  return 1
+}
+
+show_file() {
+  local f=$1 s snap rc
+  s=$(snapshot_of "$f")
+  [ -n "$s" ] || { echo "adiff: no snapshot of $f" >&2; return 1; }
+  if [ -e "$s/new" ]; then snap=/dev/null; else snap=$s/content; fi
+  render "$snap" "$f" "$f" "since the baseline (before the first edit in the session, or your last reset)"
+  rc=$?
+  [ $rc -eq 2 ] && echo "adiff: $f is unchanged since its baseline"
+  return 0
+}
+
+# git_changes <repo>: the uncommitted changes as one diff, new untracked files included. The
+# untracked files are marked intent-to-add in a copy of the index, so git shows them as new files
+# the way it would once added (a symlink as a link, a binary as binary), and the repo's own index
+# is never written.
+git_changes() {
+  local r=$1 idx real rc=0
+  idx=$(mktemp "${TMPDIR:-/tmp}/adiff-index.XXXXXX") || return 1
+  real=$(git -C "$r" rev-parse --path-format=absolute --git-path index 2>/dev/null)
+  if [ -f "$real" ]; then cp "$real" "$idx"; else rm -f "$idx"; fi
+  git -C "$r" ls-files --others --exclude-standard -z |
+    GIT_INDEX_FILE=$idx xargs -0 git -C "$r" add --intent-to-add -- 2>/dev/null
+  if git -C "$r" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+    GIT_INDEX_FILE=$idx git -C "$r" --no-pager diff HEAD --no-ext-diff --no-color || rc=$?
+  else
+    GIT_INDEX_FILE=$idx git -C "$r" --no-pager diff --cached --no-ext-diff --no-color || rc=$?
+    GIT_INDEX_FILE=$idx git -C "$r" --no-pager diff --no-ext-diff --no-color || rc=$?
+  fi
+  rm -f "$idx"
+  return $rc
+}
+
+# show_repo <repo>: the uncommitted changes, staged or not, new files included
+show_repo() {
+  local r=$1 viewer out
+  if [ -n "${ADIFF_GIT_VIEWER:-}" ]; then
+    read -ra viewer <<<"$ADIFF_GIT_VIEWER"
+    "${viewer[@]}" "$r"
+    return
+  fi
+  [ -n "$(git -C "$r" status --porcelain 2>/dev/null)" ] || { echo "adiff: $r has no uncommitted changes"; return 0; }
+  if [ -n "$(tuicr_bin)" ]; then
+    review "Worktree: $r" "$r" -w
+  else
+    out=$(git_changes "$r")
+    { echo "uncommitted changes in $r"; printf '%s\n' "$out"; } | page
+  fi
+}
+
+clock() { [ -n "$1" ] || { echo '--:--'; return; }; date -r "$1" +%H:%M 2>/dev/null || date -d "@$1" +%H:%M 2>/dev/null || echo '--:--'; }
+
+# the prompts that touched a note, newest first: k <TAB> version file <TAB> "HH:MM  start of the prompt"
+prompt_rows() {
+  local s i=0 v turn ep label
+  s=$(snapshot_of "$1")
+  [ -n "$s" ] || return 0
+  for v in "$s"/t[0-9]*; do [ -e "$v" ] && echo "${v##*/}"; done | sort -r | while IFS= read -r v; do
+    i=$((i + 1))
+    turn=${v#t}
+    turn=$((10#${turn%.new}))
+    IFS=$'\t' read -r _ ep label < <(awk -F'\t' -v n="$turn" '$1 == n' "$(dirname "$s")/turns.tsv" 2>/dev/null)
+    printf '%s\t%s\t%s  %s\n' "$i" "$v" "$(clock "$ep")" "${label:-(no label)}"
+  done
+}
+
+# show_effect <file> <k>: what the k-th most recent prompt that touched the note changed
+show_effect() {
+  local f=$1 k=$2 s vs total i before after b a heading rc
+  s=$(snapshot_of "$f")
+  [ -n "$s" ] || { echo "adiff: no snapshot of $f" >&2; return 1; }
+  vs=$(for v in "$s"/t[0-9]*; do [ -e "$v" ] && echo "${v##*/}"; done | sort)
+  total=$(printf '%s\n' "$vs" | grep -c .)
+  [ "$total" -gt 0 ] || { echo "adiff: no prompt history for $f yet" >&2; return 1; }
+  { [ "$k" -ge 1 ] && [ "$k" -le "$total" ]; } || { echo "adiff: $f has history for $total prompt(s), not $k" >&2; return 1; }
+  i=$((total - k + 1))
+  before=$(printf '%s\n' "$vs" | sed -n "${i}p")
+  after=$(printf '%s\n' "$vs" | sed -n "$((i + 1))p")
+  if [[ $before == *.new ]]; then b=/dev/null; else b=$s/$before; fi
+  if [ -z "$after" ]; then
+    [ -e "$f" ] || { echo "adiff: $f no longer exists" >&2; return 1; }
+    a=$f
+  elif [[ $after == *.new ]]; then
+    a=/dev/null
+  else
+    a=$s/$after
+  fi
+  heading=$(prompt_rows "$f" | awk -F'\t' -v k="$k" '$1 == k { print $3 }')
+  render "$b" "$a" "$f" "change from prompt $k back: $heading"
+  rc=$?
+  [ $rc -eq 2 ] && echo "adiff: that prompt left $f unchanged"
+  return 0
+}
+
+# second picker level: choose which prompt's change to show
+pick_prompt() {
+  local list sel
+  list=$(prompt_rows "$1")
+  [ -n "$list" ] || { echo "adiff: no prompt history for this note yet" >&2; sleep 1.5; return 0; }
+  sel=$(printf '%s\n' "$list" | fzf --delimiter $'\t' --with-nth 1,3 --prompt 'prompt> ' --height 40% --reverse \
+    --header 'enter: show what that prompt changed, esc: back') || return 0
+  [ -n "$sel" ] || return 0
+  show_effect "$1" "${sel%%$'\t'*}"
+}
+
+open_entry() {
+  case $1 in
+    git) show_repo "$2" ;;
+    file) show_file "$2" ;;
+  esac
+}
+
+# --- agents and send -----------------------------------------------------------------------------
+
+clipboard_text() {
+  if command -v pbpaste >/dev/null; then pbpaste
+  elif command -v wl-paste >/dev/null; then wl-paste --no-newline
+  elif command -v xclip >/dev/null; then xclip -selection clipboard -o
+  elif command -v xsel >/dev/null; then xsel --clipboard --output
+  else return 1
+  fi
+}
+
+no_backend() {
+  die "no agent panes to reach: adiff finds agents through Rex (https://www.superlogical.com/rex), and this shell is not in a Rex terminal"
+}
+
+list_agents() {
+  in_rex || no_backend
+  if [ "${1:-}" = --json ]; then
+    rex_agents
+  else
+    rex_agents | jq -r --arg home "$HOME" '[.id, .session, .name, .agent, (if .state == "" then "-" else .state end), (.cwd | sub("^" + $home; "~"))] | @tsv' |
+      column -t -s $'\t'
+  fi
+}
+
+# deliver <text> <to> <force> <header>: paste text into an agent pane, to (an id) or picked with fzf
+# under header; 0 sent, 1 cancelled, 2 could not, 3 refused (an agent at a prompt, a program that
+# would submit each line)
+deliver() {
+  local text=$1 to=$2 force=$3 header=$4 wt list n sel target name rex
+  wt=$(sed -n 's/^Worktree: //p' <<<"$text" | head -1)
+  list=$(rex_agents "$wt") || { echo "adiff: could not list the Rex agent panes" >&2; return 2; }
+  [ -n "$list" ] || { echo "adiff: no agent panes found in Rex" >&2; return 2; }
+  if [ -n "$to" ]; then
+    target=$(jq -c --arg id "$to" 'select(.id == $id or .block_id == $id)' <<<"$list" | head -1)
+    [ -n "$target" ] || { echo "adiff: no agent pane $to (see adiff agents)" >&2; return 2; }
+  else
+    command -v fzf >/dev/null || { echo "adiff: fzf is needed to pick a pane; or name one with --to (see adiff agents)" >&2; return 2; }
+    n=$(grep -c . <<<"$text")
+    [ -n "$header" ] || header="paste $n line(s) into this agent's input, unsubmitted (esc: cancel)"
+    sel=$(jq -r --arg home "$HOME" '[.id, .name, .session, .agent, (if .state == "" then "-" else .state end), (.cwd | sub("^" + $home; "~"))] | @tsv' <<<"$list" |
+      fzf --delimiter $'\t' --with-nth 2.. --tiebreak=index --prompt 'send to> ' --height 40% --reverse \
+        --header "$header") || return 1
+    target=$(jq -c --arg id "${sel%%$'\t'*}" 'select(.id == $id)' <<<"$list" | head -1)
+  fi
+  name=$(jq -r '"\(.name) (\(.session))"' <<<"$target")
+  rex=$(rex_bin)
+  jq -nc --arg lib "$lib" --arg text "$text" --argjson force "$force" --argjson t "$target" \
+    '{lib: $lib, session_id: $t.session_id, block_id: $t.block_id, text: $text, force: $force}' |
+    "$rex" "do" "$lib/rex/send.lua" --args - || return 3
+  echo "adiff: sent to $name, not submitted: add anything you like there and press enter"
+}
+
+send() {
+  local to="" force=false text
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --to) to=${2:-}; shift 2 || die "--to needs a pane id (see adiff agents)" ;;
+      --to=*) to=${1#--to=}; shift ;;
+      --force) force=true; shift ;;
+      *) die "usage: adiff send [--to <id>] [--force] (text on stdin, else the clipboard)" ;;
+    esac
+  done
+  in_rex || no_backend
+  if [ -t 0 ]; then
+    text=$(clipboard_text) || die "no clipboard tool found (pbpaste, wl-paste, xclip or xsel); pipe the text in instead"
+  else
+    text=$(cat)
+  fi
+  [ -n "${text//[[:space:]]/}" ] || die "nothing to send: stdin (or the clipboard) is empty"
+  deliver "$text" "$to" "$force" ""
+  case $? in
+    0) ;;
+    3) $force || echo "adiff: --force sends anyway" >&2; exit 1 ;;
+    *) exit 1 ;;
+  esac
+}
+
+# --- commands ------------------------------------------------------------------------------------
+
+# a number picks the n-th most recent change, as numbered by --list (a real path with that name
+# wins); a second argument selects a prompt of a note: <k> shows its change, -l lists them
+if [[ ${1:-} =~ ^[0-9]+$ ]] && [ ! -e "$1" ]; then
+  first=$(rows | sed -n "${1}p")
+  [ -n "$first" ] || die "no change number $1 (see adiff --list)"
+  IFS=$'\t' read -r kind target _ <<<"$first"
+  case ${2:-} in
+    '') open_entry "$kind" "$target"; exit 0 ;;
+    -l | [0-9]*)
+      [ "$kind" = file ] || die "prompt history is kept for notes outside git (git has its own)"
+      if [ "$2" = -l ]; then
+        list=$(prompt_rows "$target")
+        [ -n "$list" ] || die "no prompt history for this note yet"
+        printf '%s\n' "$list" | awk -F'\t' '{ printf "%2d  %s\n", $1, $3 }'
+        exit 0
+      fi
+      [[ $2 =~ ^[0-9]+$ ]] || die "usage: adiff <n> [<k> | -l]"
+      show_effect "$target" "$2"
+      exit $?
+      ;;
+    *) die "usage: adiff <n> [<k> | -l]" ;;
+  esac
+fi
+
+case ${1:-} in
+  -h | --help)
+    awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
+    ;;
+  -V | --version)
+    echo "adiff $version"
+    ;;
+  __scan-repo)
+    scan_repo "$2"
+    ;;
+  --list)
+    rows | fmt | cut -f3- | awk '{ printf "%2d  %s\n", NR, $0 }'
+    ;;
+  agents)
+    list_agents "${2:-}"
+    ;;
+  send)
+    shift
+    send "$@"
+    ;;
+  -l | --pick)
+    command -v fzf >/dev/null || die "fzf is needed for -l"
+    # fzf exits before the viewer starts (a full-screen viewer can hang when started
+    # from inside fzf), then the picker reopens on the same row with a fresh list
+    pos=1
+    while :; do
+      list=$(rows | fmt)
+      [ -n "$list" ] || { echo "adiff: nothing in the list" >&2; exit 0; }
+      out=$(printf '%s\n' "$list" | fzf --delimiter $'\t' --with-nth 3 --prompt 'adiff> ' --height 40% --reverse \
+        --expect ctrl-x,ctrl-r,ctrl-p --header 'enter: open, ctrl-p: prompts, ctrl-r: reset baseline, ctrl-x: remove, esc: quit' \
+        --bind "load:pos($pos)") || exit 0
+      key=$(printf '%s\n' "$out" | sed -n 1p)
+      sel=$(printf '%s\n' "$out" | sed -n 2p)
+      [ -n "$sel" ] || exit 0
+      IFS=$'\t' read -r kind target _ <<<"$sel"
+      pos=$(printf '%s\n' "$list" | awk -F'\t' -v t="$target" '$2 == t { print NR; exit }')
+      case $key in
+        ctrl-x) forget "$kind" "$target" ;;
+        ctrl-p)
+          if [ "$kind" = file ]; then
+            pick_prompt "$target"
+          else
+            echo "adiff: prompt history is kept for notes outside git (git has its own)" >&2
+            sleep 1.5
+          fi
+          ;;
+        ctrl-r)
+          if [ "$kind" = file ]; then
+            reset_baseline "$target" || sleep 1
+          else
+            echo "adiff: a git repo has no baseline here, git keeps it (commit or stage to move it)" >&2
+            sleep 1.5
+          fi
+          ;;
+        *) open_entry "$kind" "$target" ;;
+      esac
+    done
+    ;;
+  rm)
+    case ${2:-} in
+      all)
+        n=$(hook_rows | wc -l | tr -d ' ')
+        confirm "${3:-}" "clear all $n recorded entries from the list?" || { echo "cancelled"; exit 1; }
+        forget --all
+        echo "cleared $n entries (repos with uncommitted changes stay listed while they have them)"
+        ;;
+      '' | *[!0-9]*)
+        die "usage: adiff rm <n> | adiff rm all"
+        ;;
+      *)
+        row=$(rows | sed -n "${2}p")
+        [ -n "$row" ] || die "no change number $2 (see adiff --list)"
+        IFS=$'\t' read -r kind target _ _ _ src <<<"$row"
+        forget "$kind" "$target"
+        if [ "$src" = scan ]; then
+          echo "adiff: $target is listed because it has uncommitted changes; it goes once they are committed or stashed"
+        else
+          echo "removed: $target"
+        fi
+        ;;
+    esac
+    ;;
+  reset | r)
+    case ${2:-} in
+      all)
+        files=$(rows | awk -F'\t' '$1 == "file" { print $2 }')
+        n=$(printf '%s\n' "$files" | grep -c .)
+        confirm "${3:-}" "reset the baseline of $n notes?" || { echo "cancelled"; exit 1; }
+        printf '%s\n' "$files" | while IFS= read -r f; do [ -n "$f" ] && reset_baseline "$f"; done
+        echo "reset $n baselines"
+        ;;
+      '' | *[!0-9]*)
+        die "usage: adiff reset <n> | adiff reset all (r for short)"
+        ;;
+      *)
+        row=$(rows | sed -n "${2}p")
+        [ -n "$row" ] || die "no change number $2 (see adiff --list)"
+        IFS=$'\t' read -r kind target _ <<<"$row"
+        [ "$kind" = file ] || die "a git repo has no baseline here, git keeps it (commit or stage to move it)"
+        reset_baseline "$target" && echo "baseline reset: $target"
+        ;;
+    esac
+    ;;
+  "")
+    first=$(rows | head -1)
+    [ -n "$first" ] || die "nothing to show yet: no agent has changed anything adiff can see"
+    IFS=$'\t' read -r kind target _ <<<"$first"
+    open_entry "$kind" "$target"
+    ;;
+  *)
+    p=$1
+    if [ -d "$p" ]; then
+      top=$(git -C "$p" rev-parse --show-toplevel 2>/dev/null) || die "$p is not in a git repo"
+      open_entry git "$top"
+    elif [ -e "$p" ]; then
+      show_file "$(cd "$(dirname "$p")" && pwd -P)/$(basename "$p")"
+    else
+      die "$p does not exist"
+    fi
+    ;;
+esac

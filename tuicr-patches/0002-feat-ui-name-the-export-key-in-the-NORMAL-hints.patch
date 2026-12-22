@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
+Date: Tue, 22 Dec 2026 00:50:32 +0100
+Subject: [PATCH 02/14] feat(ui): name the export key in the NORMAL hints
+
+
+diff --git a/src/ui/status_bar.rs b/src/ui/status_bar.rs
+index 1d7e37a..a5d9b07 100644
+--- a/src/ui/status_bar.rs
++++ b/src/ui/status_bar.rs
+@@ -311,7 +311,9 @@ pub(crate) fn key_hints(app: &App, context: KeyContext) -> String {
+             (&[A::ToggleReviewed], "file"),
+             (&[A::ToggleHunkReviewed], "hunk"),
+             (&[A::AddLineComment], "comment"),
++            // last, so a narrow terminal keeps the help hint and cuts this one
+             (&[A::ToggleHelp], "help"),
++            (&[A::ExportToClipboard], "export"),
+         ],
+         KeyContext::Help => &[
+             (&[A::EnterSearchMode], "search"),
+@@ -1292,7 +1294,7 @@ mod header_snapshot_tests {
+             ),
+             (
+                 K::Diff,
+-                "   j/k scroll · {/} file · m/M comment · r file · R hunk · c comment · ? help",
++                "   j/k scroll · {/} file · m/M comment · r file · R hunk · c comment · ? help · y export",
+             ),
+             (K::Help, "   / search · n/N match · ?/q/esc close"),
+             (K::Messages, "   j/k scroll · ?/q/esc close"),
+@@ -1344,7 +1346,7 @@ mod header_snapshot_tests {
+         .0;
+         assert_eq!(
+             super::key_hints(&app, KeyContext::Diff),
+-            "   j/k scroll \u{00b7} {/} file \u{00b7} m/M comment \u{00b7} R file \u{00b7} r hunk \u{00b7} c comment"
++            "   j/k scroll \u{00b7} {/} file \u{00b7} m/M comment \u{00b7} R file \u{00b7} r hunk \u{00b7} c comment \u{00b7} y export"
+         );
+     }
+ 

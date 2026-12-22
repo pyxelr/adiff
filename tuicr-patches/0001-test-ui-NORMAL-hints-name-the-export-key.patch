@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
+Date: Tue, 22 Dec 2026 00:45:24 +0100
+Subject: [PATCH 01/14] test(ui): NORMAL hints name the export key
+
+
+diff --git a/e2e/scenarios/ui/normal_hints_show_export.py b/e2e/scenarios/ui/normal_hints_show_export.py
+new file mode 100644
+index 0000000..a86370e
+--- /dev/null
++++ b/e2e/scenarios/ui/normal_hints_show_export.py
+@@ -0,0 +1,13 @@
++#!/usr/bin/env python3
++# The NORMAL status bar names the export key (y) after the comment and help keys, so the way to hand a finished
++# review off is discoverable without opening help. It comes last, so a narrow terminal still shows `? help`.
++from e2e import Scenario, because, scenario
++
++
++@scenario
++def main(s: Scenario) -> None:
++    tui = s.diff()
++    tui.wait_for(r"c add comment")
++    with because("the NORMAL hints do not name the export key"):
++        tui.wait_for(r"\? help · y export")
++    tui.quit()

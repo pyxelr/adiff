@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
+Date: Tue, 22 Dec 2026 11:38:42 +0100
+Subject: [PATCH 04/14] feat(ui): say what NORMAL keys do, and offer a
+ comment's actions on it
+
+
+diff --git a/docs/KEYBINDINGS.md b/docs/KEYBINDINGS.md
+index 3e51e3c..461c917 100644
+--- a/docs/KEYBINDINGS.md
++++ b/docs/KEYBINDINGS.md
+@@ -185,7 +185,7 @@ The title shows the selected comment's position and the total (`Comments · 17/3
+ | `r` | Toggle file reviewed (on the PR description: mark it reviewed and collapse it to one row) |
+ | `R` | Toggle hunk reviewed |
+ | `Space` | Expand / collapse the file under the cursor, independent of reviewed/generated status (diff panel; no effect in single-file view) |
+-| `c` | Add line comment (on a file or hunk header it asks you to move to a diff line; use `C` for a file comment) |
++| `c` | Add line comment (on a file or hunk header it asks you to move to a diff line, and on a comment it points to `i` / `dd`; use `C` for a file comment) |
+ | `C` | Add file comment |
+ | `<leader>c` | Add review comment |
+ | `v` / `V` | Enter visual mode for range comments |
+diff --git a/src/app/comments.rs b/src/app/comments.rs
+index a5495db..13a30a7 100644
+--- a/src/app/comments.rs
++++ b/src/app/comments.rs
+@@ -573,6 +573,12 @@ impl App {
+         )
+     }
+ 
++    /// Whether the cursor is on a comment `i` can edit and `dd` delete: one
++    /// of yours, not a forge thread or a comment already pushed.
++    pub fn cursor_on_editable_comment(&self) -> bool {
++        self.find_comment_at_cursor().is_some() && !self.cursor_on_locked_comment()
++    }
++
+     fn find_comment_at_cursor(&self) -> Option<CommentLocation> {
+         let target = self.diff_state.cursor_line;
+         let commit_set = self.selected_commit_set();
+diff --git a/src/handler.rs b/src/handler.rs
+index b674806..388cb66 100644
+--- a/src/handler.rs
++++ b/src/handler.rs
+@@ -2343,6 +2343,15 @@ fn handle_shared_normal_action(app: &mut App, action: Action) {
+             let line = app.get_line_at_cursor();
+             if line.is_some() {
+                 app.enter_comment_mode(false, line);
++            } else if app.cursor_on_editable_comment() {
++                let label = |action| {
++                    app.keymap
++                        .label(KeyContext::Diff, &[action], app.leader_key)
++                };
++                let (edit, delete) = (label(Action::EditComment), label(Action::DeleteComment));
++                app.set_message(format!(
++                    "On a comment: {edit} edits it, {delete} deletes it"
++                ));
+             } else {
+                 app.set_message("Move cursor to a diff line to add a line comment");
+             }
+diff --git a/src/ui/status_bar.rs b/src/ui/status_bar.rs
+index a5d9b07..7c4055a 100644
+--- a/src/ui/status_bar.rs
++++ b/src/ui/status_bar.rs
+@@ -304,13 +304,24 @@ pub(crate) fn key_hints(app: &App, context: KeyContext) -> String {
+             (&[A::EnterSearchMode], "search"),
+             (&[A::ToggleReviewed], "reviewed"),
+         ],
++        // On a comment you can change, its actions take the place of
++        // reviewing and adding, which do not apply to it.
++        KeyContext::Normal | KeyContext::Diff if app.cursor_on_editable_comment() => &[
++            (&down_up, "scroll"),
++            (&[A::PrevFile, A::NextFile], "files"),
++            (&[A::NextComment, A::PrevComment], "comments"),
++            (&[A::EditComment], "edit"),
++            (&[A::DeleteComment], "delete"),
++            (&[A::ToggleHelp], "help"),
++            (&[A::ExportToClipboard], "export"),
++        ],
+         KeyContext::Normal | KeyContext::Diff | KeyContext::Comments | KeyContext::Commits => &[
+             (&down_up, "scroll"),
+-            (&[A::PrevFile, A::NextFile], "file"),
+-            (&[A::NextComment, A::PrevComment], "comment"),
+-            (&[A::ToggleReviewed], "file"),
+-            (&[A::ToggleHunkReviewed], "hunk"),
+-            (&[A::AddLineComment], "comment"),
++            (&[A::PrevFile, A::NextFile], "files"),
++            (&[A::NextComment, A::PrevComment], "comments"),
++            (&[A::ToggleReviewed], "reviewed"),
++            (&[A::ToggleHunkReviewed], "hunk reviewed"),
++            (&[A::AddLineComment], "add comment"),
+             // last, so a narrow terminal keeps the help hint and cuts this one
+             (&[A::ToggleHelp], "help"),
+             (&[A::ExportToClipboard], "export"),
+@@ -1294,7 +1305,7 @@ mod header_snapshot_tests {
+             ),
+             (
+                 K::Diff,
+-                "   j/k scroll · {/} file · m/M comment · r file · R hunk · c comment · ? help · y export",
++                "   j/k scroll · {/} files · m/M comments · r reviewed · R hunk reviewed · c add comment · ? help · y export",
+             ),
+             (K::Help, "   / search · n/N match · ?/q/esc close"),
+             (K::Messages, "   j/k scroll · ?/q/esc close"),
+@@ -1346,7 +1357,7 @@ mod header_snapshot_tests {
+         .0;
+         assert_eq!(
+             super::key_hints(&app, KeyContext::Diff),
+-            "   j/k scroll \u{00b7} {/} file \u{00b7} m/M comment \u{00b7} R file \u{00b7} r hunk \u{00b7} c comment \u{00b7} y export"
++            "   j/k scroll \u{00b7} {/} files \u{00b7} m/M comments \u{00b7} R reviewed \u{00b7} r hunk reviewed \u{00b7} c add comment \u{00b7} y export"
+         );
+     }
+ 

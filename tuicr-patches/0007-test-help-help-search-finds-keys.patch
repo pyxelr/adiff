@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Pawe=C5=82=20Cis=C5=82o?= <pyxelr@gmail.com>
+Date: Tue, 22 Dec 2026 00:45:24 +0100
+Subject: [PATCH 07/14] test(help): help search finds keys
+
+
+diff --git a/e2e/scenarios/help/search_by_key.py b/e2e/scenarios/help/search_by_key.py
+new file mode 100644
+index 0000000..50f6e41
+--- /dev/null
++++ b/e2e/scenarios/help/search_by_key.py
+@@ -0,0 +1,22 @@
++#!/usr/bin/env python3
++# Help search finds a key as well as text: a query that is exactly a key (y, ?, {) jumps to the rows bound to it,
++# n steps through them, and keys stay case-sensitive (Y is not y); a query that is no key searches the text as before.
++from e2e import Scenario, because, scenario
++
++TITLE = r"Help \(j/k scroll, h/l pan, / search\)"
++
++
++@scenario
++def main(s: Scenario) -> None:
++    tui = s.diff()
++    tui.keys("?").wait_for(TITLE)
++    # the export row sits below the fold, and "y" is in countless words above it
++    tui.reject(r"Yank: mouse selection")
++    tui.keys("/").type("y").keys("Enter")
++    with because("searching help for the key y did not jump to the row bound to y"):
++        tui.wait_for(r"│\s+y\s+Yank: mouse selection")
++    # a query that is no key searches the text, case-insensitively, as before
++    tui.keys("/").type("toggle this help").keys("Enter")
++    tui.wait_for(r"Toggle this help")
++    tui.keys("?").wait_gone(TITLE)
++    tui.quit()
