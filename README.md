@@ -2,6 +2,10 @@
 
 **adiff** (agentic diff): review what your coding agents changed, from any directory, and send your comments back to the agent.
 
+[![Release](https://img.shields.io/github/v/release/pyxelr/adiff)](https://github.com/pyxelr/adiff/releases)
+[![License](https://img.shields.io/github/license/pyxelr/adiff)](LICENSE)
+[![tuicr patches](https://img.shields.io/github/actions/workflow/status/pyxelr/adiff/tuicr-patches.yml?label=tuicr%20patches)](https://github.com/pyxelr/adiff/actions/workflows/tuicr-patches.yml)
+
 ![adiff: comment on a change in tuicr and send the review to the agent](docs/demo.gif)
 
 ```mermaid
