@@ -43,7 +43,6 @@ version=0.1.1
 dir=${ADIFF_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/adiff}
 reg=$dir/registry.tsv
 max_age_days=30
-committed_lookback=3600  # commits from this long before the last recorded edit still count as its work
 
 # the adiff checkout this script lives in, through any symlinks (lib/ holds the Rex glue)
 src=${BASH_SOURCE[0]}
@@ -93,26 +92,11 @@ agents_json() {
 
 # --- scanning for uncommitted changes ------------------------------------------------------------
 
-# mtime <path>...: each path's modification time in epoch seconds (GNU or BSD stat)
-mtime() {
-  if stat --version >/dev/null 2>&1; then stat -c %Y "$@"; else stat -f %m "$@"; fi
-}
-
-# scan_repo <repo>: "<newest change, epoch>\t<repo>" when the repo has uncommitted changes. A
-# deleted file has no time of its own, so its folder's (which the deletion touched) stands in.
-scan_repo() {
-  local r=$1 entry st path paths=()
-  while IFS= read -r -d '' entry; do
-    st=${entry:0:2}
-    path=$r/${entry:3}
-    [[ $st == R* || $st == C* ]] && IFS= read -r -d '' _
-    if [ -e "$path" ] || [ -L "$path" ]; then paths+=("$path"); else paths+=("$(dirname "$path")"); fi
-    [ ${#paths[@]} -ge 400 ] && break
-    # GIT_OPTIONAL_LOCKS=0: a scan must never take the index lock from an agent's own git command
-  done < <(GIT_OPTIONAL_LOCKS=0 git -C "$r" -c core.quotepath=off status --porcelain=v1 -z --untracked-files=all 2>/dev/null)
-  [ ${#paths[@]} -gt 0 ] || return 0
-  mtime "${paths[@]}" 2>/dev/null | sort -n | tail -1 | awk -v r="$r" 'NF { print $1 "\t" r }'
-}
+# mtime, scan_repo (the uncommitted-changes check of one repo) and committed_base live in
+# lib/scan-repo.sh, which also runs on its own so a scan starts one small bash per repo
+scan_repo_sh=$lib/scan-repo.sh
+# shellcheck source=lib/scan-repo.sh
+. "$scan_repo_sh"
 
 # scan_roots: the folders of the agent panes, then ADIFF_SCAN_ROOTS, one per line, each once
 scan_roots() {
@@ -156,7 +140,7 @@ scan_rows() {
   {
     echo "$key"
     printf '%s\n' "$roots" | while IFS= read -r r; do repos_of "$r"; done | awk '!seen[$0]++' |
-      tr '\n' '\0' | xargs -0 -n 1 -P 8 "$root/bin/adiff" __scan-repo |
+      tr '\n' '\0' | xargs -0 -n 1 -P 16 "$scan_repo_sh" |
       awk -F'\t' -v OFS='\t' -v cut="$cut" '$1 >= cut { print "git", $2, 0, $1, "-", "scan" }'
   } >"$cache.$$" && mv "$cache.$$" "$cache"
   tail -n +2 "$cache"
@@ -170,27 +154,22 @@ hook_rows() {
   while IFS=$'\t' read -r kind target count ts sid; do
     case $kind in
       git) [ -e "$target/.git" ] || continue ;;
-      file) [ -e "$target" ] && [ -n "$(snapshot_of "$target")" ] || continue ;;
+      file)
+        [ -e "$target" ] || continue
+        # a snapshot folder for the session is enough, without a process per entry to find it
+        [ -d "$dir/snapshots/$sid" ] || [ -n "$(snapshot_of "$target")" ] || continue
+        ;;
       *) continue ;;
     esac
     printf '%s\t%s\t%s\t%s\t%s\thook\n' "$kind" "$target" "$count" "$ts" "${sid:--}"
   done <"$reg"
 }
 
-# committed_base <repo> <time of the last recorded edit>: the commit before the oldest one made
-# from an hour before that edit on, i.e. where the agent's committed work starts; nothing when
-# there is none (or it starts at the root commit)
-committed_base() {
-  local oldest
-  oldest=$(git -C "$1" log --since="@$(($2 - committed_lookback))" --format=%H 2>/dev/null | tail -1)
-  [ -n "$oldest" ] && git -C "$1" rev-parse -q --verify "$oldest^" 2>/dev/null
-}
-
 # rows: kind, target, edits, time, session, source (hook, scan or committed), newest first; a repo both
 # recorded and scanned is one row, with the hook's count and the later of the two times. No field
 # is ever empty ("-" stands in), since `read` with a tab IFS would merge an empty one away.
 rows() {
-  local all hooked dirty=""
+  local all hooked dirty="" committed="" within=$((${ADIFF_COMMITTED_HOURS:-24} * 3600)) now
   all=$({ hook_rows; scan_rows; } | awk -F'\t' -v OFS='\t' '
     {
       k = $1 FS $2
@@ -201,20 +180,39 @@ rows() {
     END { for (i = 1; i <= n; i++) { k = order[i]; print kind[k], target[k], count[k] + 0, ts[k], (sid[k] == "" ? "-" : sid[k]), src[k], (k in scanned) } }
   ')
   [ -n "$all" ] || return 0
+  now=$(date +%s)
+  # rows <n>: only the first n changes are wanted, so check the recorded repos newest first and
+  # stop at the n-th, which is a few git calls and not one per repo in the registry
+  if [ -n "${1:-}" ]; then
+    local kind target count ts sid src scanned shown=0
+    while IFS=$'\t' read -r kind target count ts sid src scanned; do
+      if [ "$kind" = git ] && [ "$scanned" != 1 ]; then
+        if [ -n "$("$scan_repo_sh" "$target")" ]; then
+          :
+        elif [ "$within" -gt 0 ] && [ $((now - ts)) -le "$within" ] && [ -n "$("$scan_repo_sh" committed "$target" "$ts")" ]; then
+          src=committed
+        else
+          continue
+        fi
+      fi
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$kind" "$target" "$count" "$ts" "$sid" "$src"
+      shown=$((shown + 1))
+      [ "$shown" -ge "$1" ] && break
+    done < <(sort -t$'\t' -k4,4nr <<<"$all")
+    return 0
+  fi
   # A repo the hook recorded has nothing to show once its changes are committed (or it is gone):
   # keep only those that still have uncommitted changes. The scan's repos always do, so only the
   # repos it did not find are checked (field 7: found by the scan).
   hooked=$(awk -F'\t' '$1 == "git" && !$7 { print $2 }' <<<"$all")
   [ -n "$hooked" ] &&
-    dirty=$(tr '\n' '\0' <<<"$hooked" | xargs -0 -n 1 -P 8 "$root/bin/adiff" __scan-repo | cut -f2)
+    dirty=$(tr '\n' '\0' <<<"$hooked" | xargs -0 -n 1 -P 16 "$scan_repo_sh" | cut -f2)
   # A clean recorded repo whose last edit is recent still has the agent's commits to show.
-  local committed="" within=$((${ADIFF_COMMITTED_HOURS:-24} * 3600)) now r ts
-  now=$(date +%s)
   if [ "$within" -gt 0 ]; then
-    while IFS=$'\t' read -r r ts; do
-      grep -qxF -- "$r" <<<"$dirty" && continue
-      [ $((now - ts)) -le "$within" ] && committed_base "$r" "$ts" >/dev/null && committed+=$r$'\n'
-    done < <(awk -F'\t' '$1 == "git" && !$7 { print $2 "\t" $4 }' <<<"$all")
+    committed=$(dirty=$dirty awk -F'\t' -v now="$now" -v within="$within" '
+      BEGIN { n = split(ENVIRON["dirty"], d, "\n"); for (i = 1; i <= n; i++) left[d[i]] = 1 }
+      $1 == "git" && !$7 && !($2 in left) && now - $4 <= within { print $2 "\t" $4 }
+    ' <<<"$all" | tr '\t\n' '\0\0' | xargs -0 -n 2 -P 16 "$scan_repo_sh" committed)
   fi
   # through the environment: macOS awk refuses a -v value that holds a newline
   dirty=$dirty committed=$committed awk -F'\t' -v OFS='\t' '
@@ -582,7 +580,7 @@ send() {
 # a number picks the n-th most recent change, as numbered by --list (a real path with that name
 # wins); a second argument selects a prompt of a note: <k> shows its change, -l lists them
 if [[ ${1:-} =~ ^[0-9]+$ ]] && [ ! -e "$1" ]; then
-  first=$(rows | sed -n "${1}p")
+  first=$(rows "$1" | sed -n "${1}p")
   [ -n "$first" ] || die "no change number $1 (see adiff --list)"
   IFS=$'\t' read -r kind target _ <<<"$first"
   case ${2:-} in
@@ -707,7 +705,7 @@ case ${1:-} in
     esac
     ;;
   "")
-    first=$(rows | head -1)
+    first=$(rows 1 | head -1)
     [ -n "$first" ] || die "nothing to show yet: no agent has changed anything adiff can see"
     IFS=$'\t' read -r kind target _ <<<"$first"
     open_entry "$kind" "$target"
