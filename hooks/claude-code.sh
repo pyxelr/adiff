@@ -15,7 +15,8 @@ max_rows=200
 max_age_days=30
 keep_versions=10
 
-IFS=$'\x1f' read -r ev sid f prompt tool cwd < <(jq -r '[.hook_event_name, .session_id, .tool_input.file_path, ((.prompt // "") | gsub("[\\n\\r\\t\\x1f]"; " ") | .[0:60]), .tool_name, .cwd] | map(. // "") | join("\u001f")' 2>/dev/null)
+json=$(cat)
+IFS=$'\x1f' read -r ev sid f prompt tool cwd < <(jq -r '[.hook_event_name, .session_id, .tool_input.file_path, ((.prompt // "") | gsub("[\\n\\r\\t\\x1f]"; " ") | .[0:60]), .tool_name, .cwd] | map(. // "") | join("\u001f")' 2>/dev/null <<<"$json")
 
 # record <git|file> <target>: bump the registry row of a repo or file (one row each)
 record() {
@@ -36,21 +37,53 @@ record() {
   rm -f "$tmp" 2>/dev/null
 }
 
-# Edits made through Bash (scripts, sed, python) carry no file_path. Instead, after a Bash call,
-# compare the working-tree state of the git repo it ran in with what we saw last time and record
-# the repo when the state changed and is not clean. A repo already dirty at its first sighting is
-# recorded once too (we cannot tell who dirtied it).
+# Edits made through Bash (scripts, sed, python, git) carry no file_path. After a Bash call, look at
+# the git repo it ran in and at the repos its command names by path (cd, git -C, ~/..., /...), and
+# record each one the command changed or committed in: its working tree changed a moment ago, or
+# its newest commit is that fresh. A repo it ran in is also recorded when its working tree differs
+# from the last time we looked (a long command), or is already dirty at its first sighting (we
+# cannot tell who dirtied it). Merely naming a repo does not record it.
 if [ "$ev" = PostToolUse ] && [ "$tool" = Bash ] && [ -z "$f" ]; then
-  [ -n "$cwd" ] || exit 0
-  root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || exit 0
-  root=$(cd "$root" 2>/dev/null && pwd -P) || exit 0
-  porcelain=$(git -C "$root" status --porcelain=v1 2>/dev/null)
-  sig=$({ printf '%s\n' "$porcelain"; git -C "$root" diff HEAD --no-ext-diff --no-color 2>/dev/null; } | shasum | cut -c1-16)
+  recent=120
+  here=$(cd "$(dirname "$0")/../lib" 2>/dev/null && pwd -P)
+  # shellcheck source=/dev/null
+  [ -r "$here/scan-repo.sh" ] && . "$here/scan-repo.sh"
+  cmd=$(jq -r '.tool_input.command // ""' <<<"$json" 2>/dev/null)
+  now=$(date +%s)
+  roots=""
+  # candidates: the folder it ran in (own=1), then the repos of the paths in the command, at most 6
+  while IFS=$'\t' read -r own cand; do
+    [ -n "$cand" ] || continue
+    [ -d "$cand" ] || cand=$(dirname "$cand")
+    top=$(git -C "$cand" rev-parse --show-toplevel 2>/dev/null) || continue
+    top=$(cd "$top" 2>/dev/null && pwd -P) || continue
+    case $'\n'$roots$'\n' in *$'\n'"$own"$'\t'"$top"$'\n'*) continue ;; esac
+    roots+=${roots:+$'\n'}$own$'\t'$top
+    [ "$(wc -l <<<"$roots")" -ge 7 ] && break
+  done < <({
+    [ -n "$cwd" ] && printf '1\t%s\n' "$cwd"
+    printf '%s\n' "$cmd" | grep -oE "(~|\\\$HOME|/)[^[:space:]\"'\`;|&()<>]*" | head -20 | while IFS= read -r p; do
+      p=${p/#\~/$HOME}
+      p=${p/#\$HOME/$HOME}
+      [ -e "$p" ] && printf '0\t%s\n' "$p"
+    done
+  })
+  [ -n "$roots" ] || exit 0
   mkdir -p "$dir/bash-state" 2>/dev/null || exit 0
-  state=$dir/bash-state/$(printf %s "$root" | shasum | cut -c1-16)
-  old=$(cat "$state" 2>/dev/null)
-  printf %s "$sig" >"$state"
-  [ -n "$porcelain" ] && [ "$sig" != "$old" ] && record git "$root"
+  while IFS=$'\t' read -r own root; do
+    porcelain=$(git -C "$root" status --porcelain=v1 2>/dev/null)
+    sig=$({ printf '%s\n' "$porcelain"; git -C "$root" diff HEAD --no-ext-diff --no-color 2>/dev/null; } | shasum | cut -c1-16)
+    state=$dir/bash-state/$(printf %s "$root" | shasum | cut -c1-16)
+    old=$(cat "$state" 2>/dev/null)
+    printf %s "$sig" >"$state"
+    newest=""
+    command -v scan_repo >/dev/null && [ -n "$porcelain" ] && newest=$(scan_repo "$root" | cut -f1)
+    committed=$(git -C "$root" log -1 --format=%ct 2>/dev/null)
+    if [ -n "$newest" ] && [ $((now - newest)) -le "$recent" ]; then record git "$root"
+    elif [ -n "$committed" ] && [ $((now - committed)) -le "$recent" ]; then record git "$root"
+    elif [ -n "$porcelain" ] && [ "$sig" != "$old" ] && { [ "$own" = 1 ] || [ -n "$old" ]; }; then record git "$root"
+    fi
+  done <<<"$roots"
   exit 0
 fi
 

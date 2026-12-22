@@ -88,6 +88,8 @@ Add to `~/.claude/settings.json` (on an Intel Mac, `/usr/local` replaces `/opt/h
 }
 ```
 
+Edits made through a shell command (a script, `sed`, `git commit`) are caught too: after each Bash call the hook looks at the repo it ran in and at the repos its command names by path, and records the ones it changed or committed in within the last two minutes. A repo it only read is left alone.
+
 Files under `~/.claude`, `~/.config`, `~/.cache`, `~/Library` and `/tmp` are not tracked outside git. Add more globs, one per line, to `~/.config/adiff/ignore`.
 
 ### Rex palette action (optional)

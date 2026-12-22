@@ -22,8 +22,8 @@ lacks() { if grep -qF -- "$2" <<<"$3"; then no "$1" "did not expect: $2"$'\n'"in
 
 # hook_event <event> <session> <tool> <file> <cwd> [prompt]: run the hook as Claude Code would
 hook_event() {
-  jq -nc --arg e "$1" --arg s "$2" --arg t "$3" --arg f "$4" --arg c "$5" --arg p "${6:-}" \
-    '{hook_event_name: $e, session_id: $s, tool_name: $t, tool_input: {file_path: $f}, cwd: $c, prompt: $p}' | "$hook"
+  jq -nc --arg e "$1" --arg s "$2" --arg t "$3" --arg f "$4" --arg c "$5" --arg p "${6:-}" --arg x "${7:-}" \
+    '{hook_event_name: $e, session_id: $s, tool_name: $t, tool_input: {file_path: $f, command: $x}, cwd: $c, prompt: $p}' | "$hook"
 }
 
 repo() {  # repo <path>: a repo with one committed file, a.txt
@@ -99,6 +99,32 @@ out=$(ADIFF_SCAN=0 ADIFF_COMMITTED_HOURS=72 "$adiff" --list)
 lacks "a commit from long before the agent's edit is not the agent's work" "/work/gamma" "$out"
 out=$(ADIFF_SCAN=0 "$adiff" 2>&1)
 has "adiff opens the change that is left" "a.txt" "$out"
+
+echo "repos a shell command worked in, whatever folder it ran from"
+mkdir -p "$tmp/elsewhere"
+repo "$tmp/work/delta"
+printf 'two\n' >>"$tmp/work/delta/a.txt"
+hook_event PostToolUse s2 Bash "" "$tmp/elsewhere" "" "cd $tmp/work/delta && printf 'two\n' >> a.txt"
+out=$(ADIFF_SCAN=0 "$adiff" --list)
+has "a repo a command edited is recorded though it ran from another folder" "/work/delta" "$out"
+GIT_COMMITTER_DATE="@$(($(date +%s) - 604800)) +0000" repo "$tmp/work/epsilon"
+printf 'new\n' >"$tmp/work/epsilon/b.txt"
+git -C "$tmp/work/epsilon" add b.txt && git -C "$tmp/work/epsilon" commit -qm "a command commits"
+hook_event PostToolUse s2 Bash "" "$tmp/elsewhere" "" "git -C $tmp/work/epsilon add b.txt && git -C $tmp/work/epsilon commit -qm x"
+out=$(ADIFF_SCAN=0 "$adiff" --list)
+has "so is one it committed in" "/work/epsilon" "$out"
+GIT_COMMITTER_DATE="@$(($(date +%s) - 604800)) +0000" repo "$tmp/work/zeta"
+hook_event PostToolUse s2 Bash "" "$tmp/elsewhere" "" "cat $tmp/work/zeta/a.txt"
+out=$(ADIFF_SCAN=0 "$adiff" --list)
+lacks "a clean old repo a command only read is not" "/work/zeta" "$out"
+GIT_COMMITTER_DATE="@$(($(date +%s) - 604800)) +0000" repo "$tmp/work/eta"
+printf 'left over\n' >>"$tmp/work/eta/a.txt"
+touch -t 202001010000 "$tmp/work/eta/a.txt"
+hook_event PostToolUse s2 Bash "" "$tmp/elsewhere" "" "cat $tmp/work/eta/a.txt"
+out=$(ADIFF_SCAN=0 "$adiff" --list)
+lacks "nor is a repo whose old changes a command only read" "/work/eta" "$out"
+hook_event PostToolUse s2 Bash "" "$tmp/elsewhere" "" "ls ~/nowhere /nonexistent/x"
+ok "paths that do not exist are ignored"
 
 echo "repos with uncommitted changes, found without a hook"
 repo "$tmp/scan/one/dirty"
