@@ -21,7 +21,9 @@ flowchart LR
 
 ## What it does
 
-- **Opens the latest change, from any folder.** No `cd` first: `adiff` finds the most recent change across every repo an agent works in and opens it in [tuicr](https://tuicr.dev). A git repo shows its uncommitted changes, staged or not, new files included. If the agent already committed them, adiff shows those commits instead (for a day after its last edit, see `ADIFF_COMMITTED_HOURS`). `adiff 2` opens the second most recent, `adiff -l` picks from a list with [fzf](https://github.com/junegunn/fzf), and `adiff --list` prints them.
+- **Opens the latest change, from any folder.** No `cd` first: `adiff` finds the most recent change across every repo an agent works in and opens it in [tuicr](https://tuicr.dev). A git repo shows its uncommitted changes, staged or not, new files included. If the agent already committed them, adiff shows those commits instead (for a day after its last edit, see `ADIFF_COMMITTED_HOURS`). `adiff 2` opens the second most recent, `adiff -l` picks from a list with [fzf](https://github.com/junegunn/fzf), and `adiff --list` prints them. A `*` in the list marks a change you have not opened since it last changed.
+- **Shows the commit list on request.** `adiff -c` (or `adiff -c 2`, or `adiff -c <path>`) opens the repo with tuicr's commit list, so you can review the staged and unstaged changes or pick commits. In `adiff -l`, `ctrl-o` does the same for the selected repo.
+- **Checks its own setup.** `adiff doctor` lists what is missing or drifted: git, jq and fzf, which tuicr is in use (the stock one has no comment counts, delete button or key hints), whether you are in Rex, whether the Claude Code hook is registered (and runs this adiff), and what the scan finds.
 - **Covers files outside git.** For a note or config that no repo tracks, the Claude Code hook saves the file before the agent edits it, so you still get a diff. It also keeps a version per prompt.
 - **Sends your comments straight to the agent.** Comment on any line (`c`, then Enter) and export with `y`. You pick the agent, and the review lands in its input without pressing Enter, so you can add to it before you send. Esc keeps the review in a file instead, and `:q` leaves tuicr without sending anything.
 - **Starts clean each time.** Once a review is sent, adiff clears its comments in tuicr, keeping the files you marked reviewed. A review you don't send waits in a file for `adiff send`.
@@ -51,6 +53,8 @@ Brew builds its own copy of [tuicr](https://tuicr.dev) with a few extras (see [`
 <summary>Without Homebrew</summary>
 
 Requires bash, git, jq and fzf, and tuicr to comment on changes (without it, adiff shows them in [delta](https://github.com/dandavison/delta) or `less`).
+
+A checkout uses the tuicr on your `PATH`, which is the stock one: no comment counts, no delete button, no key hints on a comment. To get adiff's patched build, run `tuicr-patches/check.sh -o ~/.local/share/adiff/tuicr` (needs `cargo`) and add `export ADIFF_TUICR=~/.local/share/adiff/tuicr` to your shell's rc file. `adiff doctor` tells you which tuicr it is using.
 
 ```sh
 git clone https://github.com/pyxelr/adiff ~/src/adiff

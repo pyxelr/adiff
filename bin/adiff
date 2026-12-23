@@ -10,7 +10,10 @@
 #   adiff rm <n>    remove change n (as numbered in --list) from the list; "adiff rm all" clears it
 #   adiff reset <n> make a note's current content its new baseline, so the next diff shows only
 #   (or: adiff r)   what changes from now on ("adiff reset all" does every note)
-#   adiff --list    print recent changes
+#   adiff --list    print recent changes (a * marks one you have not opened since it last changed)
+#   adiff -c [n]    the n-th change (default 1) or a repo path with tuicr's commit list: pick commits
+#                   to review, besides the staged and unstaged changes
+#   adiff doctor    check the setup: tools, tuicr, the Claude Code hook, Rex and the scan
 #   adiff <path>    a git repo (or a path inside one), or a snapshotted file
 #   adiff agents    list the agent panes a review can go to (--json: one JSON object per line)
 #   adiff send      paste text (stdin, else the clipboard) into an agent pane you pick, unsubmitted
@@ -42,6 +45,7 @@ version=0.1.1
 
 dir=${ADIFF_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/adiff}
 reg=$dir/registry.tsv
+seen=$dir/seen.tsv
 max_age_days=30
 
 # the adiff checkout this script lives in, through any symlinks (lib/ holds the Rex glue)
@@ -226,13 +230,16 @@ rows() {
 }
 
 fmt() {
-  awk -F'\t' -v now="$(date +%s)" -v home="$HOME" '{
+  awk -F'\t' -v now="$(date +%s)" -v home="$HOME" -v seen="$seen" '
+  BEGIN { while ((getline line < seen) > 0) { split(line, p, "\t"); s[p[1]] = p[2] } }
+  {
     t = $2; if (index(t, home) == 1) t = "~" substr(t, length(home) + 1)
+    new = (!($2 in s) || $4 > s[$2]) ? "*" : " "
     a = now - $4; if (a < 0) a = 0
     u = a < 3600 ? int(a / 60) "m" : (a < 86400 ? int(a / 3600) "h" : int(a / 86400) "d")
     what = $6 == "scan" ? "uncommitted" : ($6 == "committed" ? "committed" : $3 " " ($3 == 1 ? "edit" : "edits"))
     who = $6 == "scan" ? "scan" : substr($5, 1, 8)
-    printf "%s\t%s\t%-5s %-56s %-11s %4s ago  %s\n", $1, $2, ($1 == "git" ? "repo" : "note"), t, what, u, who
+    printf "%s\t%s\t%s %-5s %-56s %-11s %4s ago  %s\n", $1, $2, new, ($1 == "git" ? "repo" : "note"), t, what, u, who
   }'
 }
 
@@ -287,6 +294,27 @@ tuicr_bin() {
   fi
 }
 
+# tuicr_source: where tuicr_bin got its tuicr: env (ADIFF_TUICR), bundled (the patched build that
+# ships with adiff), path (whatever tuicr is installed, which lacks adiff's patches) or none
+tuicr_source() {
+  if [ -n "${ADIFF_TUICR+set}" ]; then
+    if [ -n "$ADIFF_TUICR" ]; then echo env; else echo none; fi
+  elif [ -x "$root/tuicr/bin/tuicr" ]; then
+    echo bundled
+  elif command -v tuicr >/dev/null 2>&1; then
+    echo path
+  else
+    echo none
+  fi
+}
+
+# stock_note: said after a review in a tuicr that was only found on PATH
+stock_note() {
+  [ "$(tuicr_source)" = path ] || return 0
+  echo "adiff: that review ran in the stock tuicr on your PATH, which has no comment counts, delete button or key hints on a comment." >&2
+  echo "       brew install pyxelr/tap/adiff brings the patched build; from a checkout, build it with tuicr-patches/check.sh -o <file> and set ADIFF_TUICR to that file (adiff doctor has more)" >&2
+}
+
 # page: show a diff on stdin in delta, else less, else as is
 page() {
   local paging=never
@@ -336,6 +364,7 @@ review() {
   slug=$(sed -n 's/^tuicr-session: //p' "$err" | tail -1)
   grep -v '^tuicr-session: \|^tuicr-summary: ' "$err" >&2
   rm -f "$err"
+  stock_note
   if [ ! -s "$f" ]; then
     rm -f "$f"
     return 0
@@ -415,6 +444,18 @@ show_commits() {
   echo "adiff: $r has no uncommitted changes"
 }
 
+# show_commit_list <repo>: tuicr without -w, which starts on its commit list (the staged and unstaged
+# changes, then the commits) so you can pick what to review; the log of the repo without tuicr
+show_commit_list() {
+  local r=$1
+  if [ -n "$(tuicr_bin)" ]; then
+    seen_mark "$r"
+    review "Worktree: $r" "$r"
+  else
+    git -C "$r" --no-pager log --oneline --decorate -n 30
+  fi
+}
+
 # show_repo <repo>: the uncommitted changes, staged or not, new files included
 show_repo() {
   local r=$1 viewer out
@@ -490,7 +531,22 @@ pick_prompt() {
   show_effect "$1" "${sel%%$'\t'*}"
 }
 
+# seen_mark <target>: you opened it now, so it is not new until it changes again
+seen_mark() {
+  local now tmp
+  now=$(date +%s)
+  mkdir -p "$dir" 2>/dev/null
+  tmp=$(mktemp "$dir/seen.XXXXXX") || return 0
+  {
+    [ -r "$seen" ] && awk -F'\t' -v t="$1" -v cut="$((now - max_age_days * 86400))" '$1 != t && $2 >= cut' "$seen"
+    printf '%s\t%s\n' "$1" "$now"
+  } >"$tmp" && mv "$tmp" "$seen"
+  rm -f "$tmp" 2>/dev/null
+  return 0
+}
+
 open_entry() {
+  seen_mark "$2"
   case $1 in
     git) show_repo "$2" ;;
     file) show_file "$2" ;;
@@ -575,6 +631,83 @@ send() {
   esac
 }
 
+# --- doctor --------------------------------------------------------------------------------------
+
+# doctor: what a new user, or one whose setup drifted, gets wrong most often. ok / warn lines, FAIL
+# for what stops adiff from working (and a non-zero exit)
+doctor() {
+  local bad=0 t src settings cmds ev path want missing n roots started
+  say() { printf '  %-5s %s\n' "$1" "$2"; }
+  echo "adiff $version ($root)"
+  for t in git jq fzf; do
+    if command -v "$t" >/dev/null 2>&1; then say ok "$t"; else say FAIL "$t is not installed (adiff needs git, jq and fzf)"; bad=1; fi
+  done
+
+  src=$(tuicr_source)
+  case $src in
+    bundled) say ok "tuicr: the patched build that ships with adiff ($root/tuicr/bin/tuicr)" ;;
+    env) say ok "tuicr: $ADIFF_TUICR (from ADIFF_TUICR)" ;;
+    path) say warn "tuicr: the stock tuicr on PATH ($(command -v tuicr)), without comment counts, the delete button or the key hints on a comment; brew install pyxelr/tap/adiff brings the patched build, or build it with tuicr-patches/check.sh -o <file> and set ADIFF_TUICR to that file" ;;
+    none)
+      if command -v delta >/dev/null 2>&1; then say warn "no tuicr: changes show in delta, and there is nothing to comment on"
+      else say warn "no tuicr and no delta: changes show in less, and there is nothing to comment on"; fi
+      ;;
+  esac
+
+  if in_rex; then
+    say ok "Rex: running in it, so the scan and sending reviews to an agent work"
+  elif [ -n "$(rex_bin)" ]; then
+    say warn "Rex: installed, but this shell is not in a Rex terminal, so there is no agent to send to and the scan only covers ADIFF_SCAN_ROOTS"
+  else
+    say warn "Rex: not found, so reviews cannot be sent to an agent (adiff send, y) and the scan only covers ADIFF_SCAN_ROOTS"
+  fi
+
+  settings=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json
+  if [ ! -r "$settings" ]; then
+    say warn "Claude Code hook: no $settings, so only the scan finds changes (no edit counts, no files outside git)"
+  else
+    cmds=$(jq -r '(.hooks // {}) | to_entries[] | .key as $e | .value[]?.hooks[]? | select((.command // "") | test("claude-code\\.sh")) | "\($e)\t\(.command)"' "$settings" 2>/dev/null)
+    if [ -z "$cmds" ]; then
+      say warn "Claude Code hook: not registered in $settings (see the README), so only the scan finds changes"
+    else
+      missing=""
+      for ev in UserPromptSubmit PreToolUse PostToolUse; do
+        grep -q "^$ev	" <<<"$cmds" || missing+="$ev "
+      done
+      if [ -n "$missing" ]; then
+        say warn "Claude Code hook: registered, but not on ${missing% }"
+      else
+        say ok "Claude Code hook: registered on UserPromptSubmit, PreToolUse and PostToolUse"
+      fi
+      while IFS= read -r path; do
+        path=${path/#\~/$HOME}
+        path=${path/#\$HOME/$HOME}
+        want=$root/hooks/claude-code.sh
+        if [ ! -x "$path" ]; then
+          say warn "the hook $path does not exist or is not executable"
+        elif [ "$(cd "$(dirname "$path")" && pwd -P)/$(basename "$path")" != "$want" ]; then
+          say warn "the hook runs $path, not the one of this adiff ($want)"
+        fi
+      done < <(cut -f2 <<<"$cmds" | sort -u)
+    fi
+  fi
+
+  if [ "${ADIFF_SCAN:-1}" = 0 ]; then
+    say ok "scan: off (ADIFF_SCAN=0)"
+  else
+    roots=$(scan_roots)
+    if [ -z "$roots" ]; then
+      say warn "scan: no folders to scan (agent panes in Rex, or ADIFF_SCAN_ROOTS)"
+    else
+      started=$(date +%s)
+      n=$(printf '%s\n' "$roots" | while IFS= read -r t; do repos_of "$t"; done | awk 'NF && !seen[$0]++' | wc -l | tr -d ' ')
+      say ok "scan: $(wc -l <<<"$roots" | tr -d ' ') folders, $n repos, $(($(date +%s) - started)) s"
+    fi
+  fi
+  if [ -r "$reg" ]; then say ok "records: $(wc -l <"$reg" | tr -d ' ') in $dir"; else say ok "records: none yet in $dir"; fi
+  return $bad
+}
+
 # --- commands ------------------------------------------------------------------------------------
 
 # a number picks the n-th most recent change, as numbered by --list (a real path with that name
@@ -614,6 +747,24 @@ case ${1:-} in
   --list)
     rows | fmt | cut -f3- | awk '{ printf "%2d  %s\n", NR, $0 }'
     ;;
+  doctor)
+    doctor
+    exit $?
+    ;;
+  -c | --commits)
+    t=${2:-1}
+    if [[ $t =~ ^[0-9]+$ ]] && [ ! -e "$t" ]; then
+      row=$(rows "$t" | sed -n "${t}p")
+      [ -n "$row" ] || die "no change number $t (see adiff --list)"
+      IFS=$'\t' read -r kind target _ <<<"$row"
+      [ "$kind" = git ] || die "a commit list is for git repos, and $target is a note"
+    else
+      [ -e "$t" ] || die "$t does not exist"
+      [ -d "$t" ] || t=$(dirname "$t")
+      target=$(git -C "$t" rev-parse --show-toplevel 2>/dev/null) || die "$t is not in a git repo"
+    fi
+    show_commit_list "$target"
+    ;;
   agents)
     list_agents "${2:-}"
     ;;
@@ -630,7 +781,7 @@ case ${1:-} in
       list=$(rows | fmt)
       [ -n "$list" ] || { echo "adiff: nothing in the list" >&2; exit 0; }
       out=$(printf '%s\n' "$list" | fzf --delimiter $'\t' --with-nth 3 --prompt 'adiff> ' --height 40% --reverse \
-        --expect ctrl-x,ctrl-r,ctrl-p --header 'enter: open, ctrl-p: prompts, ctrl-r: reset baseline, ctrl-x: remove, esc: quit' \
+        --expect ctrl-x,ctrl-r,ctrl-p,ctrl-o --header 'enter: open, ctrl-o: commits, ctrl-p: prompts, ctrl-r: reset baseline, ctrl-x: remove, esc: quit' \
         --bind "load:pos($pos)") || exit 0
       key=$(printf '%s\n' "$out" | sed -n 1p)
       sel=$(printf '%s\n' "$out" | sed -n 2p)
@@ -639,6 +790,14 @@ case ${1:-} in
       pos=$(printf '%s\n' "$list" | awk -F'\t' -v t="$target" '$2 == t { print NR; exit }')
       case $key in
         ctrl-x) forget "$kind" "$target" ;;
+        ctrl-o)
+          if [ "$kind" = git ]; then
+            show_commit_list "$target"
+          else
+            echo "adiff: a commit list is for git repos, and this is a note" >&2
+            sleep 1.5
+          fi
+          ;;
         ctrl-p)
           if [ "$kind" = file ]; then
             pick_prompt "$target"

@@ -106,6 +106,10 @@ has "--force sends anyway" "sent to" "$out"
 echo "scan"
 out=$("$adiff" --list)
 has "the demo repo is listed: an agent pane sits in it and it has uncommitted changes" "$demo" "$out"
+lacks "the repo the adiff pane opened is not marked new" "* repo" "$(grep "$demo" <<<"$out")"
+out=$("$adiff" doctor 2>&1)
+has "doctor sees Rex" "ok    Rex: running in it" "$out"
+has "and the scan of the agent panes" "repos" "$(grep "scan:" <<<"$out")"
 
 echo "a review in the shape tuicr exports"
 # the worktree adiff puts on top, then tuicr's export with each comment at its file:line

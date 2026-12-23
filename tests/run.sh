@@ -124,6 +124,13 @@ touch -t 202001010000 "$tmp/work/eta/a.txt"
 hook_event PostToolUse s2 Bash "" "$tmp/elsewhere" "" "cat $tmp/work/eta/a.txt"
 out=$(ADIFF_SCAN=0 "$adiff" --list)
 lacks "nor is a repo whose old changes a command only read" "/work/eta" "$out"
+repo "$tmp/work/theta"
+printf 'x\n' >>"$tmp/work/theta/a.txt"
+hook_event PostToolUse s2 Bash "" "$tmp/elsewhere" "" "echo start
+cd $tmp/work/theta
+ls"
+out=$(ADIFF_SCAN=0 "$adiff" --list)
+has "a command of several lines is read whole" "/work/theta" "$out"
 hook_event PostToolUse s2 Bash "" "$tmp/elsewhere" "" "ls ~/nowhere /nonexistent/x"
 ok "paths that do not exist are ignored"
 
@@ -260,6 +267,67 @@ hook_event PostToolUse s1 Write "$tmp/notes/fresh.md" "$tmp"
 ADIFF_TUICR=$stub STUB_REVIEW="" "$adiff" "$tmp/notes/fresh.md" >/dev/null
 diff_in=$(cat "$tmp/tui.stdin")
 if grep -qx 'new file mode 100644' <<<"$diff_in" && grep -qx '+brand new' <<<"$diff_in"; then ok "a new note shows as an added file"; else no "a new note shows as an added file" "$diff_in"; fi
+
+echo "the stock tuicr"
+out=$(unset ADIFF_TUICR; PATH="$tmp/pathbin:$PATH" "$adiff" "$tmp/work/alpha" 2>&1)
+has "a review in the stock tuicr says what it lacks" "stock tuicr" "$out"
+out=$(unset ADIFF_TUICR; PATH="$tmp/pathbin:$PATH" "$inst/bin/adiff" "$tmp/work/alpha" 2>&1)
+lacks "the tuicr that ships with adiff does not" "stock tuicr" "$out"
+out=$(ADIFF_TUICR=$tmp/pathbin/tuicr "$adiff" "$tmp/work/alpha" 2>&1)
+lacks "nor one chosen with ADIFF_TUICR" "stock tuicr" "$out"
+
+echo "the commit list"
+rm -f "$tmp/tui.args"
+ADIFF_TUICR=$stub STUB_REVIEW="" "$adiff" -c "$tmp/work/alpha" >/dev/null 2>&1
+args=$(cat "$tmp/tui.args" 2>/dev/null)
+if [ "$(head -1 <<<"$args")" = "$tmp/work/alpha" ]; then ok "-c opens tuicr in the repo"; else no "-c opens tuicr in the repo" "$args"; fi
+if grep -qx -- -w <<<"$args"; then no "without -w, so tuicr offers the commits" "$args"; else ok "without -w, so tuicr offers the commits"; fi
+rm -f "$tmp/tui.args"
+n=$("$adiff" --list | grep -n /work/alpha | head -1 | cut -d: -f1)
+ADIFF_TUICR=$stub STUB_REVIEW="" "$adiff" -c "$n" >/dev/null 2>&1
+if [ -e "$tmp/tui.args" ]; then ok "-c <n> opens the n-th change of the list"; else no "-c <n> opens the n-th change of the list"; fi
+out=$("$adiff" -c "$tmp/notes/fresh.md" 2>&1)
+has "a file is not a repo" "not in a git repo" "$out"
+out=$(PATH=$bin "$adiff" -c "$tmp/work/alpha")
+has "without tuicr, the log of the repo" "init" "$out"
+
+echo "what is new since you looked"
+rm -f "$ADIFF_DIR/seen.tsv"
+out=$("$adiff" --list)
+has "a change you have not opened is marked" "* repo" "$(grep /work/alpha <<<"$out")"
+ADIFF_TUICR=$stub STUB_REVIEW="" "$adiff" "$tmp/work/alpha" >/dev/null 2>&1
+out=$("$adiff" --list)
+lacks "an opened one is not" "* repo" "$(grep /work/alpha <<<"$out")"
+sleep 1
+hook_event PostToolUse s1 Edit "$tmp/work/alpha/a.txt" "$tmp/work/alpha"
+out=$("$adiff" --list)
+has "until the agent changes it again" "* repo" "$(grep /work/alpha <<<"$out")"
+
+echo "doctor"
+export CLAUDE_CONFIG_DIR=$tmp/claude
+mkdir -p "$CLAUDE_CONFIG_DIR"
+out=$(ADIFF_TUICR=$stub "$adiff" doctor 2>&1); rc=$?
+has "doctor names the version and where adiff is" "adiff $(sed -n 's/^version=//p' "$adiff")" "$out"
+has "no hook registered is called out" "hook" "$(grep -i 'warn' <<<"$out")"
+if [ "$rc" = 0 ]; then ok "warnings alone do not fail it"; else no "warnings alone do not fail it" "$out"; fi
+jq -n --arg h "$hook" '{hooks: {
+  UserPromptSubmit: [{hooks: [{type: "command", command: $h}]}],
+  PreToolUse: [{matcher: "Edit|Write|MultiEdit", hooks: [{type: "command", command: $h}]}],
+  PostToolUse: [{matcher: "Edit|Write|MultiEdit|Bash", hooks: [{type: "command", command: $h}]}]}}' >"$CLAUDE_CONFIG_DIR/settings.json"
+out=$(ADIFF_TUICR=$stub "$adiff" doctor 2>&1)
+has "a registered hook is ok" "ok    Claude Code hook" "$out"
+jq -n '{hooks: {PostToolUse: [{hooks: [{type: "command", command: "/elsewhere/adiff/hooks/claude-code.sh"}]}]}}' >"$CLAUDE_CONFIG_DIR/settings.json"
+out=$(ADIFF_TUICR=$stub "$adiff" doctor 2>&1)
+has "a hook that is missing events is called out" "UserPromptSubmit" "$(grep -i warn <<<"$out")"
+has "and one that points somewhere else" "/elsewhere/adiff/hooks/claude-code.sh" "$out"
+out=$(unset ADIFF_TUICR; PATH="$tmp/pathbin:$PATH" "$adiff" doctor 2>&1)
+has "doctor says when tuicr is the stock one" "stock tuicr" "$(grep -i warn <<<"$out")"
+out=$(unset ADIFF_TUICR; PATH="$tmp/pathbin:$PATH" "$inst/bin/adiff" doctor 2>&1)
+has "and when it is the one that ships with adiff" "ok    tuicr" "$out"
+out=$(PATH=$bin "$adiff" doctor 2>&1); rc=$?
+has "a missing tool fails it" "FAIL  fzf" "$out"
+if [ "$rc" != 0 ]; then ok "with a non-zero exit"; else no "with a non-zero exit" "$out"; fi
+unset CLAUDE_CONFIG_DIR
 
 echo
 echo "$pass passed, $fail failed"
