@@ -11,11 +11,11 @@ permissions:
 
 jobs:
   tests:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install tools
-        run: brew install jq fzf shellcheck
+        run: sudo apt-get update && sudo apt-get install -y jq fzf shellcheck
       - name: shellcheck
         run: shellcheck -x bin/adiff lib/scan-repo.sh hooks/claude-code.sh tests/*.sh tuicr-patches/*.sh
       - name: Tests
