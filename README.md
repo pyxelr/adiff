@@ -108,6 +108,35 @@ require("adiff_actions")
 rex.bind("alt+cmd+s", "adiff_send")
 ```
 
+## 🚀 Usage
+
+Run these from any folder. Changes are numbered as in `adiff --list`, newest first.
+
+```sh
+adiff              # open the most recent change in tuicr
+adiff 2            # the second most recent
+adiff ~/notes/a.md # a git repo, a path inside one, or a snapshotted file
+adiff -l           # pick from a list with fzf
+adiff --list       # print the list (a * marks one you have not opened since it changed)
+```
+
+In tuicr, comment on a line with `c` then Enter, export with `y`, and pick the agent that gets the review. `:q` leaves without sending.
+
+| Command | What it does |
+| --- | --- |
+| `adiff <n> <k>` / `adiff <n> -l` | a note's change from the k-th most recent prompt / list those prompts |
+| `adiff -c [n]` | open a repo with tuicr's commit list |
+| `adiff seen [-y]` / `adiff seen <n>` | mark all / one change as seen (`ctrl-s` in `adiff -l`) |
+| `adiff clear <n>` / `adiff clear all` | drop the comments tuicr saved for one / every listed repo |
+| `adiff rm <n>` / `adiff rm all` | remove a change / all of them from the list |
+| `adiff reset <n>` / `adiff reset all` | make a note's current content its new baseline |
+| `adiff agents` | list the agent panes a review can go to (`--json` for scripts) |
+| `adiff send` | paste text (stdin, else the clipboard) into an agent you pick |
+| `adiff doctor` | check the setup |
+| `adiff --version` | print the version |
+
+In `adiff -l`: `enter` opens, `ctrl-o` commit list, `ctrl-s` mark seen, `ctrl-p` prompts, `ctrl-r` reset baseline, `ctrl-x` remove, `esc` quits.
+
 ## 📨 Sending a review
 
 Exporting from tuicr (`y`) offers your comments to an agent. adiff puts the repo (`Worktree: <path>`) or the file (`File: <path>`) the review is about on top of tuicr's export, which gives each comment at its `file:line`:
