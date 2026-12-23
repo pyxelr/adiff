@@ -13,6 +13,8 @@
 #   adiff --list    print recent changes (a * marks one you have not opened since it last changed)
 #   adiff seen      mark every listed change as seen (asks first; -y skips the question)
 #   adiff seen <n>  mark change n as seen ("adiff seen --list <n>" works too; ctrl-s does it in -l)
+#   adiff clear <n> drop the comments tuicr saved for repo n (review marks stay); "adiff clear all" does
+#                   every listed repo, after asking (-y skips the question)
 #   adiff -c [n]    the n-th change (default 1) or a repo path with tuicr's commit list: pick commits
 #                   to review, besides the staged and unstaged changes
 #   adiff doctor    check the setup: tools, tuicr, the Claude Code hook, Rex and the scan
@@ -43,7 +45,7 @@
 #   ADIFF_REX          the rex command (default: rex on PATH, used when running inside Rex)
 #   ADIFF_SESSIONS     only offer (and scan the repos of) agents in these Rex sessions, separated by ":"
 
-version=0.1.2
+version=0.1.3
 
 dir=${ADIFF_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/adiff}
 reg=$dir/registry.tsv
@@ -375,6 +377,18 @@ review() {
   offer "$f" || return 0
   [ -n "$slug" ] && (cd "$at" && "$(tuicr_bin)" review clearc --session "$slug" --repo . >/dev/null 2>&1)
   return 0
+}
+
+# clear_comments <repo>: drop the comments tuicr saved for a repo (every session of it), keeping
+# its review marks. Prints how many sessions it cleared.
+clear_comments() {
+  local r=$1 slugs slug n=0
+  slugs=$(cd "$r" && "$(tuicr_bin)" review list --repo . 2>/dev/null | jq -r '.[].slug' 2>/dev/null)
+  while IFS= read -r slug; do
+    [ -n "$slug" ] || continue
+    (cd "$r" && "$(tuicr_bin)" review clearc --session "$slug" --repo . >/dev/null 2>&1) && n=$((n + 1))
+  done <<<"$slugs"
+  echo "$n"
 }
 
 # offer <review file>: paste it into an agent you pick; kept when you cancel or the send fails.
@@ -755,6 +769,32 @@ case ${1:-} in
   doctor)
     doctor
     exit $?
+    ;;
+  clear)
+    shift
+    case ${1:-} in
+      all)
+        repos=$(rows | awk -F'\t' '$1 == "git" { print $2 }')
+        n=$(printf '%s\n' "$repos" | grep -c .)
+        [ "$n" -gt 0 ] || { echo "no git repos in the list"; exit 0; }
+        confirm "${2:-}" "clear the saved comments of $n repos (review marks stay)?" || { echo "cancelled"; exit 1; }
+        total=0
+        while IFS= read -r r; do
+          [ -n "$r" ] && total=$((total + $(clear_comments "$r")))
+        done <<<"$repos"
+        echo "cleared the comments of $total sessions in $n repos"
+        ;;
+      '' | *[!0-9]*)
+        die "usage: adiff clear <n> | adiff clear all [-y]"
+        ;;
+      *)
+        row=$(rows | sed -n "${1}p")
+        [ -n "$row" ] || die "no change number $1 (see adiff --list)"
+        IFS=$'\t' read -r kind target _ <<<"$row"
+        [ "$kind" = git ] || die "saved comments are cleared for git repos; this is a note"
+        echo "cleared the comments of $(clear_comments "$target") sessions in $target"
+        ;;
+    esac
     ;;
   seen)
     shift

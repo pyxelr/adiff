@@ -325,6 +325,29 @@ if "$adiff" seen 99 >/dev/null 2>&1; then no "a number that is not listed is ref
 out=$("$adiff" --list)
 if grep -q '^ *[0-9]*  \*' <<<"$out"; then no "seen -y clears every mark" "$out"; else ok "seen -y clears every mark"; fi
 
+echo "clearing saved comments"
+cstub=$tmp/tuicr-clear
+cat >"$cstub" <<'STUB'
+#!/bin/sh
+if [ "$1 $2" = "review list" ]; then printf '[{"slug":"s1"},{"slug":"s2"}]\n'; exit 0; fi
+if [ "$1 $2" = "review clearc" ]; then printf '%s %s\n' "$(pwd)" "$4" >>"$CLEAR_LOG"; exit 0; fi
+exit 0
+STUB
+chmod +x "$cstub"
+export CLEAR_LOG=$tmp/clear.log
+: >"$CLEAR_LOG"
+if ADIFF_TUICR=$cstub "$adiff" clear all </dev/null >/dev/null 2>&1; then no "clear all without a terminal is refused" ""; else ok "clear all without a terminal is refused"; fi
+if [ ! -s "$CLEAR_LOG" ]; then ok "and clears nothing"; else no "and clears nothing" "$(cat "$CLEAR_LOG")"; fi
+out=$(ADIFF_TUICR=$cstub "$adiff" clear all -y 2>&1)
+has "clear all -y clears the sessions of a repo" "s1" "$(cat "$CLEAR_LOG")"
+has "every session of it" "s2" "$(cat "$CLEAR_LOG")"
+has "in that repo" "$tmp/work/alpha" "$(cat "$CLEAR_LOG")"
+: >"$CLEAR_LOG"
+num=$("$adiff" --list | grep /work/alpha | awk '{print $1}')
+ADIFF_TUICR=$cstub "$adiff" clear "$num" >/dev/null 2>&1
+has "clear <n> clears one repo" "$tmp/work/alpha" "$(cat "$CLEAR_LOG")"
+if ADIFF_TUICR=$cstub "$adiff" clear 99 >/dev/null 2>&1; then no "a number that is not listed is refused" ""; else ok "a number that is not listed is refused"; fi
+
 echo "doctor"
 export CLAUDE_CONFIG_DIR=$tmp/claude
 mkdir -p "$CLAUDE_CONFIG_DIR"
