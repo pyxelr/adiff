@@ -72,6 +72,7 @@ printf 'changed by a script\n' >"$tmp/work/beta/a.txt"
 hook_event PostToolUse s1 Bash "" "$tmp/work/beta"
 out=$(ADIFF_SCAN=0 "$adiff" --list)
 has "a repo a Bash command changed is listed" "/work/beta" "$out"
+sleep 1  # recorded after beta, so it is the newest: rows are ordered by whole seconds
 GIT_COMMITTER_DATE="@$(($(date +%s) - 604800)) +0000" repo "$tmp/work/gamma"  # an older history the agent built on
 printf 'one\nlater\n' >"$tmp/work/gamma/a.txt"
 hook_event PostToolUse s1 Edit "$tmp/work/gamma/a.txt" "$tmp/work/gamma"

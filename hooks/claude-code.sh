@@ -35,6 +35,8 @@ record() {
     END { if (!found) print k, t, 1, now, sid }
   ' "$reg" | sort -t$'\t' -k4,4nr | head -n "$max_rows" >"$tmp" && mv "$tmp" "$reg"
   rm -f "$tmp" 2>/dev/null
+  # let go now: a Bash call can record several repos, and each one would wait for the last
+  rmdir "$lock" 2>/dev/null
 }
 
 # Edits made through Bash (scripts, sed, python, git) carry no file_path. After a Bash call, look at
@@ -72,16 +74,21 @@ if [ "$ev" = PostToolUse ] && [ "$tool" = Bash ] && [ -z "$f" ]; then
   mkdir -p "$dir/bash-state" 2>/dev/null || exit 0
   while IFS=$'\t' read -r own root; do
     porcelain=$(git -C "$root" status --porcelain=v1 2>/dev/null)
-    sig=$({ printf '%s\n' "$porcelain"; git -C "$root" diff HEAD --no-ext-diff --no-color 2>/dev/null; } | shasum | cut -c1-16)
-    state=$dir/bash-state/$(printf %s "$root" | shasum | cut -c1-16)
+    # cksum, not shasum: shasum is a perl script, and this runs after every Bash call
+    state=$dir/bash-state/$(printf %s "$root" | cksum | cut -d' ' -f1)
     old=$(cat "$state" 2>/dev/null)
-    printf %s "$sig" >"$state"
+    sig=""
+    # the signature is only worth its git diff for the folder the command ran in, or a repo we have seen
+    if [ "$own" = 1 ] || [ -n "$old" ]; then
+      sig=$({ printf '%s\n' "$porcelain"; git -C "$root" diff HEAD --no-ext-diff --no-color 2>/dev/null; } | cksum | cut -d' ' -f1)
+      printf %s "$sig" >"$state"
+    fi
     newest=""
     command -v scan_repo >/dev/null && [ -n "$porcelain" ] && newest=$(scan_repo "$root" | cut -f1)
     committed=$(git -C "$root" log -1 --format=%ct 2>/dev/null)
     if [ -n "$newest" ] && [ $((now - newest)) -le "$recent" ]; then record git "$root"
     elif [ -n "$committed" ] && [ $((now - committed)) -le "$recent" ]; then record git "$root"
-    elif [ -n "$porcelain" ] && [ "$sig" != "$old" ] && { [ "$own" = 1 ] || [ -n "$old" ]; }; then record git "$root"
+    elif [ -n "$porcelain" ] && [ -n "$sig" ] && [ "$sig" != "$old" ]; then record git "$root"
     fi
   done <<<"$roots"
   exit 0
