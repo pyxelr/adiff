@@ -303,6 +303,28 @@ hook_event PostToolUse s1 Edit "$tmp/work/alpha/a.txt" "$tmp/work/alpha"
 out=$("$adiff" --list)
 has "until the agent changes it again" "* repo" "$(grep /work/alpha <<<"$out")"
 
+echo "marking changes as seen"
+out=$("$adiff" --list)
+has "alpha is new again" "* repo" "$(grep /work/alpha <<<"$out")"
+if "$adiff" seen </dev/null >/dev/null 2>&1; then no "seen without a terminal is refused" ""; else ok "seen without a terminal is refused"; fi
+out=$("$adiff" --list)
+has "and marks nothing" "* repo" "$(grep /work/alpha <<<"$out")"
+num=$(grep /work/alpha <<<"$out" | awk '{print $1}')
+"$adiff" seen "$num" >/dev/null
+out=$("$adiff" --list)
+lacks "seen <n> clears that row" "* repo" "$(grep /work/alpha <<<"$out")"
+sleep 1
+hook_event PostToolUse s1 Edit "$tmp/work/alpha/a.txt" "$tmp/work/alpha"
+out=$("$adiff" --list)
+has "it comes back when the agent edits again" "* repo" "$(grep /work/alpha <<<"$out")"
+"$adiff" seen --list 1 >/dev/null
+out=$("$adiff" --list)
+lacks "seen --list <n> works too" "*" "$(sed -n 1p <<<"$out" | cut -c1-12)"
+if "$adiff" seen 99 >/dev/null 2>&1; then no "a number that is not listed is refused" ""; else ok "a number that is not listed is refused"; fi
+"$adiff" seen -y >/dev/null
+out=$("$adiff" --list)
+if grep -q '^ *[0-9]*  \*' <<<"$out"; then no "seen -y clears every mark" "$out"; else ok "seen -y clears every mark"; fi
+
 echo "doctor"
 export CLAUDE_CONFIG_DIR=$tmp/claude
 mkdir -p "$CLAUDE_CONFIG_DIR"

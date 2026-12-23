@@ -5,12 +5,14 @@
 #   adiff <n>       the n-th most recent change, numbered as in --list (adiff 1 = adiff)
 #   adiff <n> <k>   a note's change from the k-th most recent prompt that touched it (1 = last prompt)
 #   adiff <n> -l    list those prompts, newest first
-#   adiff -l        pick from recent changes with fzf: enter opens, ctrl-p picks a prompt, ctrl-r
+#   adiff -l        pick from recent changes with fzf: enter opens, ctrl-s marks seen, ctrl-p picks a prompt, ctrl-r
 #                   resets the note's baseline, ctrl-x removes the row, esc quits (q returns to the list)
 #   adiff rm <n>    remove change n (as numbered in --list) from the list; "adiff rm all" clears it
 #   adiff reset <n> make a note's current content its new baseline, so the next diff shows only
 #   (or: adiff r)   what changes from now on ("adiff reset all" does every note)
 #   adiff --list    print recent changes (a * marks one you have not opened since it last changed)
+#   adiff seen      mark every listed change as seen (asks first; -y skips the question)
+#   adiff seen <n>  mark change n as seen ("adiff seen --list <n>" works too; ctrl-s does it in -l)
 #   adiff -c [n]    the n-th change (default 1) or a repo path with tuicr's commit list: pick commits
 #                   to review, besides the staged and unstaged changes
 #   adiff doctor    check the setup: tools, tuicr, the Claude Code hook, Rex and the scan
@@ -532,14 +534,17 @@ pick_prompt() {
 }
 
 # seen_mark <target>: you opened it now, so it is not new until it changes again
-seen_mark() {
+seen_mark() {  # seen_mark <target>...: one rewrite of seen.tsv, whatever the count
   local now tmp
+  [ $# -gt 0 ] || return 0
   now=$(date +%s)
   mkdir -p "$dir" 2>/dev/null
   tmp=$(mktemp "$dir/seen.XXXXXX") || return 0
   {
-    [ -r "$seen" ] && awk -F'\t' -v t="$1" -v cut="$((now - max_age_days * 86400))" '$1 != t && $2 >= cut' "$seen"
-    printf '%s\t%s\n' "$1" "$now"
+    [ -r "$seen" ] && SEEN_T=$(printf '%s\n' "$@") awk -F'\t' -v cut="$((now - max_age_days * 86400))" '
+      BEGIN { n = split(ENVIRON["SEEN_T"], a, "\n"); for (i = 1; i <= n; i++) skip[a[i]] = 1 }
+      !($1 in skip) && $2 >= cut' "$seen"
+    printf '%s\n' "$@" | awk -v now="$now" '{ print $0 "\t" now }'
   } >"$tmp" && mv "$tmp" "$seen"
   rm -f "$tmp" 2>/dev/null
   return 0
@@ -751,6 +756,30 @@ case ${1:-} in
     doctor
     exit $?
     ;;
+  seen)
+    shift
+    [ "${1:-}" = --list ] && shift
+    case ${1:-} in
+      '' | -y)
+        targets=$(rows | cut -f2)
+        n=$(printf '%s\n' "$targets" | grep -c .)
+        [ "$n" -gt 0 ] || { echo "nothing in the list"; exit 0; }
+        confirm "${1:-}" "mark all $n listed changes as seen?" || { echo "cancelled"; exit 1; }
+        printf '%s\n' "$targets" | { list_t=(); while IFS= read -r t; do list_t+=("$t"); done; seen_mark "${list_t[@]}"; }
+        echo "marked $n as seen"
+        ;;
+      *[!0-9]*)
+        die "usage: adiff seen [-y] | adiff seen <n>"
+        ;;
+      *)
+        row=$(rows | sed -n "${1}p")
+        [ -n "$row" ] || die "no change number $1 (see adiff --list)"
+        IFS=$'\t' read -r _ target _ <<<"$row"
+        seen_mark "$target"
+        echo "marked as seen: $target"
+        ;;
+    esac
+    ;;
   -c | --commits)
     t=${2:-1}
     if [[ $t =~ ^[0-9]+$ ]] && [ ! -e "$t" ]; then
@@ -781,7 +810,7 @@ case ${1:-} in
       list=$(rows | fmt)
       [ -n "$list" ] || { echo "adiff: nothing in the list" >&2; exit 0; }
       out=$(printf '%s\n' "$list" | fzf --delimiter $'\t' --with-nth 3 --prompt 'adiff> ' --height 40% --reverse \
-        --expect ctrl-x,ctrl-r,ctrl-p,ctrl-o --header 'enter: open, ctrl-o: commits, ctrl-p: prompts, ctrl-r: reset baseline, ctrl-x: remove, esc: quit' \
+        --expect ctrl-x,ctrl-r,ctrl-p,ctrl-o,ctrl-s --header 'enter: open, ctrl-s: mark seen, ctrl-o: commits, ctrl-p: prompts, ctrl-r: reset baseline, ctrl-x: remove, esc: quit' \
         --bind "load:pos($pos)") || exit 0
       key=$(printf '%s\n' "$out" | sed -n 1p)
       sel=$(printf '%s\n' "$out" | sed -n 2p)
@@ -790,6 +819,7 @@ case ${1:-} in
       pos=$(printf '%s\n' "$list" | awk -F'\t' -v t="$target" '$2 == t { print NR; exit }')
       case $key in
         ctrl-x) forget "$kind" "$target" ;;
+        ctrl-s) seen_mark "$target" ;;
         ctrl-o)
           if [ "$kind" = git ]; then
             show_commit_list "$target"
