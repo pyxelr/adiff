@@ -16,7 +16,8 @@ max_age_days=30
 keep_versions=10
 
 json=$(cat)
-IFS=$'\x1f' read -r ev sid f prompt tool cwd < <(jq -r '[.hook_event_name, .session_id, .tool_input.file_path, ((.prompt // "") | gsub("[\\n\\r\\t\\x1f]"; " ") | .[0:60]), .tool_name, .cwd] | map(. // "") | join("\u001f")' 2>/dev/null <<<"$json")
+# one jq for every field; the Bash command goes last, as it may hold newlines, and a NUL ends the record
+IFS=$'\x1f' read -r -d '' ev sid f prompt tool cwd cmd < <(jq -j '[.hook_event_name, .session_id, .tool_input.file_path, ((.prompt // "") | gsub("[\\n\\r\\t\\x1f]"; " ") | .[0:60]), .tool_name, .cwd, .tool_input.command] | map(. // "") | join("\u001f") + "\u0000"' 2>/dev/null <<<"$json")
 
 # record <git|file> <target>: bump the registry row of a repo or file (one row each)
 record() {
@@ -50,18 +51,17 @@ if [ "$ev" = PostToolUse ] && [ "$tool" = Bash ] && [ -z "$f" ]; then
   here=$(cd "$(dirname "$0")/../lib" 2>/dev/null && pwd -P)
   # shellcheck source=/dev/null
   [ -r "$here/scan-repo.sh" ] && . "$here/scan-repo.sh"
-  cmd=$(jq -r '.tool_input.command // ""' <<<"$json" 2>/dev/null)
   now=$(date +%s)
-  roots=""
+  roots="" n=0
   # candidates: the folder it ran in (own=1), then the repos of the paths in the command, at most 6
   while IFS=$'\t' read -r own cand; do
     [ -n "$cand" ] || continue
     [ -d "$cand" ] || cand=$(dirname "$cand")
     top=$(git -C "$cand" rev-parse --show-toplevel 2>/dev/null) || continue
-    top=$(cd "$top" 2>/dev/null && pwd -P) || continue
     case $'\n'$roots$'\n' in *$'\n'"$own"$'\t'"$top"$'\n'*) continue ;; esac
     roots+=${roots:+$'\n'}$own$'\t'$top
-    [ "$(wc -l <<<"$roots")" -ge 7 ] && break
+    n=$((n + 1))
+    [ "$n" -ge 7 ] && break
   done < <({
     [ -n "$cwd" ] && printf '1\t%s\n' "$cwd"
     printf '%s\n' "$cmd" | grep -oE "(~|\\\$HOME|/)[^[:space:]\"'\`;|&()<>]*" | head -20 | while IFS= read -r p; do
@@ -75,16 +75,21 @@ if [ "$ev" = PostToolUse ] && [ "$tool" = Bash ] && [ -z "$f" ]; then
   while IFS=$'\t' read -r own root; do
     porcelain=$(git -C "$root" status --porcelain=v1 2>/dev/null)
     # cksum, not shasum: shasum is a perl script, and this runs after every Bash call
-    state=$dir/bash-state/$(printf %s "$root" | cksum | cut -d' ' -f1)
+    state=$(printf %s "$root" | cksum)
+    state=$dir/bash-state/${state%% *}
     old=$(cat "$state" 2>/dev/null)
     sig=""
     # the signature is only worth its git diff for the folder the command ran in, or a repo we have seen
     if [ "$own" = 1 ] || [ -n "$old" ]; then
-      sig=$({ printf '%s\n' "$porcelain"; git -C "$root" diff HEAD --no-ext-diff --no-color 2>/dev/null; } | cksum | cut -d' ' -f1)
+      sig=$({ printf '%s\n' "$porcelain"; git -C "$root" diff HEAD --no-ext-diff --no-color 2>/dev/null; } | cksum)
+      sig=${sig%% *}
       printf %s "$sig" >"$state"
     fi
     newest=""
-    command -v scan_repo >/dev/null && [ -n "$porcelain" ] && newest=$(scan_repo "$root" | cut -f1)
+    if command -v scan_repo >/dev/null && [ -n "$porcelain" ]; then
+      newest=$(scan_repo "$root")
+      newest=${newest%%$'\t'*}
+    fi
     committed=$(git -C "$root" log -1 --format=%ct 2>/dev/null)
     if [ -n "$newest" ] && [ $((now - newest)) -le "$recent" ]; then record git "$root"
     elif [ -n "$committed" ] && [ $((now - committed)) -le "$recent" ]; then record git "$root"
