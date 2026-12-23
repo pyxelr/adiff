@@ -1,0 +1,22 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: brew install jq fzf shellcheck
+      - name: shellcheck
+        run: shellcheck -x bin/adiff lib/scan-repo.sh hooks/claude-code.sh tests/*.sh tuicr-patches/*.sh
+      - name: Tests
+        run: bash tests/run.sh
