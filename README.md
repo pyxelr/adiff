@@ -22,27 +22,27 @@ flowchart LR
 ## ✨ What it does
 
 **Find the change**
-- **Opens the latest change, from any folder.** No `cd` first: `adiff` finds the most recent change across every repo an agent works in.
+- 📂 **Opens the latest change, from any folder.** No `cd` first: `adiff` finds the most recent change across every repo an agent works in.
   - A git repo shows its uncommitted changes, staged or not, new files included.
   - If the agent already committed them, adiff shows those commits instead (for a day after its last edit, see `ADIFF_COMMITTED_HOURS`).
-- **Covers files outside git.** For a note or config that no repo tracks, the Claude Code hook saves the file before the agent edits it, so you still get a diff. It also keeps a version per prompt.
-- **Marks what is new.** A `*` in the list is a change you have not opened since it last changed.
+- 📝 **Covers files outside git.** For a note or config that no repo tracks, the Claude Code hook saves the file before the agent edits it, so you still get a diff. It also keeps a version per prompt.
+- 🆕 **Marks what is new.** A `*` in the list is a change you have not opened since it last changed.
 
 **Review it**
-- **Opens in [tuicr](https://tuicr.dev).** Comment on any line and mark files reviewed.
-- **Shows the commit list on request.** Review the staged and unstaged changes, or pick commits (`adiff -c`).
+- 🔍 **Opens in [tuicr](https://tuicr.dev).** Comment on any line and mark files reviewed.
+- 🌿 **Shows the commit list on request.** Review the staged and unstaged changes, or pick commits (`adiff -c`).
 
 **Send it back**
-- **Sends your comments straight to the agent.** Export with `y` and pick the agent: the review lands in its input without pressing Enter, so you can add to it before you send.
+- 💬 **Sends your comments straight to the agent.** Export with `y` and pick the agent: the review lands in its input without pressing Enter, so you can add to it before you send.
   - Esc keeps the review in a file for `adiff send`, and `:q` leaves tuicr without sending anything.
-- **Pastes anything else, too.** `adiff send` pastes any text (stdin, or the clipboard) into an agent you pick. In Rex, `alt+cmd+s` does the same from the command palette.
+- 📋 **Pastes anything else, too.** `adiff send` pastes any text (stdin, or the clipboard) into an agent you pick. In Rex, `alt+cmd+s` does the same from the command palette.
 
 **Keep it tidy**
-- **Starts clean each time.** Once a review is sent, adiff clears its comments in tuicr, keeping the files you marked reviewed.
-- **Lets you clear things by hand.** Mark changes seen, drop saved comments, remove a row, or reset a note's baseline (see Usage).
+- 🧹 **Starts clean each time.** Once a review is sent, adiff clears its comments in tuicr, keeping the files you marked reviewed.
+- 🗑️ **Lets you clear things by hand.** Mark changes seen, drop saved comments, remove a row, or reset a note's baseline (see Usage).
 
 **Check it**
-- **Checks its own setup.** `adiff doctor` lists what is missing or drifted: the tools, which tuicr is in use (the stock one has no comment counts, delete button or key hints), Rex, the Claude Code hook, and what the scan finds.
+- 🩺 **Checks its own setup.** `adiff doctor` lists what is missing or drifted: the tools, which tuicr is in use (the stock one has no comment counts, delete button or key hints), Rex, the Claude Code hook, and what the scan finds.
 
 It finds changes two ways, and lists both, newest first:
 
