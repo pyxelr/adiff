@@ -88,6 +88,12 @@ out=$(ADIFF_SCAN=0 "$adiff" 1 2>&1)
 has "adiff opens the commits made since the agent's edit" "committed changes in" "$out"
 has "(with what they changed)" "later" "$out"
 lacks "(and does not say it has nothing to show)" "no uncommitted changes" "$out"
+ed0=$tmp/editor0
+printf '#!/bin/sh\nprintf "%%s\\n" "$@"\n' >"$ed0"
+chmod +x "$ed0"
+out=$(ADIFF_SCAN=0 ADIFF_EDITOR=$ed0 "$adiff" e 1 2>&1)
+has "adiff e opens the files the agent committed" "$tmp/work/gamma/a.txt" "$out"
+if grep -qx "$tmp/work/gamma" <<<"$out"; then no "(not the whole folder)" "$out"; else ok "(not the whole folder)"; fi
 # an edit recorded two days ago is past the default day: not listed
 old=$(($(date +%s) - 172800))
 awk -F'\t' -v OFS='\t' -v t="$old" '$2 ~ /\/work\/gamma$/ { $4 = t } { print }' "$ADIFF_DIR/registry.tsv" >"$ADIFF_DIR/registry.new" && mv "$ADIFF_DIR/registry.new" "$ADIFF_DIR/registry.tsv"

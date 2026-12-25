@@ -16,7 +16,7 @@
 #   adiff clear <n> drop the comments tuicr saved for repo n (review marks stay); "adiff clear all" does
 #                   every listed repo, after asking (-y skips the question)
 #   adiff e [n]     open change n (default 1) in your editor: the repo's changed files, or the note
-#   (or: edit)      (ADIFF_EDITOR, default zed; over 30 changed files opens the repo folder)
+#   (or: edit)      (also the files of the agent's commits; ADIFF_EDITOR, default zed; over 30 opens the folder)
 #   adiff -c [n]    the n-th change (default 1) or a repo path with tuicr's commit list: pick commits
 #                   to review, besides the staged and unstaged changes
 #   adiff doctor    check the setup: tools, tuicr, the Claude Code hook, Rex and the scan
@@ -395,10 +395,10 @@ clear_comments() {
 }
 
 # edit_open <kind> <target>: open a change in your editor ($ADIFF_EDITOR, default zed): the changed
-# files of a repo, or the repo folder when there are none left (committed) or too many (over 30),
-# or the note itself.
+# files of a repo (or of the commits the agent made in it), or the repo folder when there are none or
+# too many (over 30), or the note itself.
 edit_open() {
-  local kind=$1 target=$2 ed f
+  local kind=$1 target=$2 ed f base
   local -a args=()
   read -r -a ed <<<"${ADIFF_EDITOR:-zed}"
   if [ -z "${ed[0]:-}" ] || ! { command -v "${ed[0]}" >/dev/null 2>&1 || [ -x "${ed[0]}" ]; }; then
@@ -413,6 +413,10 @@ edit_open() {
       git -C "$target" diff --name-only -z HEAD 2>/dev/null || git -C "$target" diff --name-only -z --cached
       git -C "$target" diff --name-only -z
       git -C "$target" ls-files -o --exclude-standard -z
+      # a clean repo the agent committed in: the files of those commits
+      if base=$(recorded_base "$target") && [ -z "$(git -C "$target" status --porcelain 2>/dev/null)" ]; then
+        git -C "$target" diff --name-only -z "$base" HEAD
+      fi
     } | sort -zu)
     { [ "${#args[@]}" -gt 0 ] && [ "${#args[@]}" -le 30 ]; } || args=("$target")
   fi
@@ -470,14 +474,21 @@ git_changes() {
   return $rc
 }
 
-# show_commits <repo>: a clean repo the agent worked in, shown as the commits made since its last
-# recorded edit (see committed_base), or a note that there is nothing to show
-show_commits() {
-  local r=$1 ts base
-  ts=$(awk -F'\t' -v r="$r" '$1 == "git" && $2 == r { print $4 }' "$reg" 2>/dev/null | tail -1)
-  if [ -n "$ts" ] && [ "${ADIFF_COMMITTED_HOURS:-24}" -gt 0 ] &&
+# recorded_base <repo>: where the agent's committed work in a clean repo starts (see committed_base),
+# when its last recorded edit is recent enough (ADIFF_COMMITTED_HOURS); nothing otherwise
+recorded_base() {
+  local ts
+  ts=$(awk -F'\t' -v r="$1" '$1 == "git" && $2 == r { print $4 }' "$reg" 2>/dev/null | tail -1)
+  [ -n "$ts" ] && [ "${ADIFF_COMMITTED_HOURS:-24}" -gt 0 ] &&
     [ $(($(date +%s) - ts)) -le $((${ADIFF_COMMITTED_HOURS:-24} * 3600)) ] &&
-    base=$(committed_base "$r" "$ts"); then
+    committed_base "$1" "$ts"
+}
+
+# show_commits <repo>: a clean repo the agent worked in, shown as the commits made since its last
+# recorded edit, or a note that there is nothing to show
+show_commits() {
+  local r=$1 base
+  if base=$(recorded_base "$r"); then
     if [ -n "$(tuicr_bin)" ]; then
       review "Commits: $r (since ${base:0:7})" "$r" -r "$base..HEAD"
     else
