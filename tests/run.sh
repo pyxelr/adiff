@@ -68,6 +68,7 @@ repo "$tmp/work/beta"
 hook_event PostToolUse s1 Bash "" "$tmp/work/beta"
 out=$(ADIFF_SCAN=0 "$adiff" --list)
 lacks "a clean repo touched by Bash is not listed" "/work/beta" "$out"
+sleep 1  # newer than the note recorded above: rows are ordered by whole seconds
 printf 'changed by a script\n' >"$tmp/work/beta/a.txt"
 hook_event PostToolUse s1 Bash "" "$tmp/work/beta"
 out=$(ADIFF_SCAN=0 "$adiff" --list)
@@ -88,6 +89,15 @@ out=$(ADIFF_SCAN=0 "$adiff" 1 2>&1)
 has "adiff opens the commits made since the agent's edit" "committed changes in" "$out"
 has "(with what they changed)" "later" "$out"
 lacks "(and does not say it has nothing to show)" "no uncommitted changes" "$out"
+ed0=$tmp/editor0
+printf '#!/bin/sh\nprintf "%%s\\n" "$@"\n' >"$ed0"
+chmod +x "$ed0"
+out=$(ADIFF_SCAN=0 ADIFF_EDITOR=$ed0 "$adiff" e 1 2>&1)
+has "adiff e opens the files the agent committed" "$tmp/work/gamma/a.txt" "$out"
+if grep -qx "$tmp/work/gamma" <<<"$out"; then no "(not the whole folder)" "$out"; else ok "(not the whole folder)"; fi
+out=$(ADIFF_SCAN=0 ADIFF_EDITOR=$ed0 "$adiff" e -d 1 2>&1)
+oldg=$(grep -v -x -e "--diff" -e "$tmp/work/gamma/a.txt" <<<"$out" | head -1)
+if [ -f "$oldg" ] && [ "$(cat "$oldg")" = "one" ]; then ok "e -d for committed work diffs against where the agent's commits start"; else no "e -d for committed work diffs against where the agent's commits start" "$oldg: $(cat "$oldg" 2>/dev/null)"; fi
 # an edit recorded two days ago is past the default day: not listed
 old=$(($(date +%s) - 172800))
 awk -F'\t' -v OFS='\t' -v t="$old" '$2 ~ /\/work\/gamma$/ { $4 = t } { print }' "$ADIFF_DIR/registry.tsv" >"$ADIFF_DIR/registry.new" && mv "$ADIFF_DIR/registry.new" "$ADIFF_DIR/registry.tsv"
@@ -366,6 +376,54 @@ has "the editor command may carry options" "--wait" "$(cat "$tmp/editor.args" 2>
 rm -f "$tmp/editor.args"
 ADIFF_EDITOR=$ed "$adiff" e >/dev/null 2>&1
 if [ -s "$tmp/editor.args" ]; then ok "e with no number opens the most recent change"; else no "e with no number opens the most recent change" ""; fi
+rm -f "$tmp/editor.args"
+ADIFF_EDITOR=$ed "$adiff" e -r "$num" >/dev/null 2>&1
+if [ "$(cat "$tmp/editor.args" 2>/dev/null)" = "$tmp/work/alpha" ]; then ok "e -r <n> opens the whole repo"; else no "e -r <n> opens the whole repo" "$(cat "$tmp/editor.args" 2>/dev/null)"; fi
+rm -f "$tmp/editor.args"
+ADIFF_EDITOR=$ed "$adiff" e "$num" --repo >/dev/null 2>&1
+if [ "$(cat "$tmp/editor.args" 2>/dev/null)" = "$tmp/work/alpha" ]; then ok "--repo works after the number too"; else no "--repo works after the number too" "$(cat "$tmp/editor.args" 2>/dev/null)"; fi
+rm -f "$tmp/editor.args"
+ADIFF_EDITOR=$ed "$adiff" e -r >/dev/null 2>&1
+if [ -s "$tmp/editor.args" ]; then ok "e -r alone opens the whole repo of the most recent change"; else no "e -r alone opens the whole repo of the most recent change" ""; fi
+rm -f "$tmp/editor.args"
+ADIFF_EDITOR=$ed "$adiff" e -d "$num" >/dev/null 2>&1
+dargs=$(cat "$tmp/editor.args" 2>/dev/null)
+has "e -d hands the editor pairs to diff" "--diff" "$dargs"
+has "(the changed file is the new side)" "$tmp/work/alpha/$dirty" "$dargs"
+oldf=$(grep -v -x -e "--diff" -e "$tmp/work/alpha/$dirty" <<<"$dargs" | head -1)
+if [ -f "$oldf" ] && [ "$(cat "$oldf")" = "$(git -C "$tmp/work/alpha" show "HEAD:$dirty")" ]; then ok "(and the old side is what git has at HEAD)"; else no "(and the old side is what git has at HEAD)" "$oldf"; fi
+notenum=$("$adiff" --list | grep todo.md | awk '{print $1}')
+rm -f "$tmp/editor.args"
+if [ -n "$notenum" ]; then
+  ADIFF_EDITOR=$ed "$adiff" e -d "$notenum" >/dev/null 2>&1
+  nargs=$(cat "$tmp/editor.args" 2>/dev/null)
+  has "e -d on a note diffs it against its baseline" "--diff" "$nargs"
+  has "(the note itself is the new side)" "todo.md" "$nargs"
+else
+  no "e -d on a note diffs it against its baseline" "no todo.md row in the list"
+fi
+# VS Code's --diff takes one pair, so it is run once per file
+mkdir -p "$tmp/codebin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/code.calls"\n' "$tmp" >"$tmp/codebin/code"
+chmod +x "$tmp/codebin/code"
+two=$tmp/work/two
+repo "$two"
+echo b >"$two/b.txt" && git -C "$two" add b.txt && git -C "$two" commit -qm "b"
+echo changed >>"$two/a.txt"; echo changed >>"$two/b.txt"
+rm -f "$tmp/code.calls"
+ADIFF_EDITOR="$tmp/codebin/code" "$adiff" e -d "$two" >/dev/null 2>&1
+if [ "$(wc -l <"$tmp/code.calls" 2>/dev/null | tr -d ' ')" = 2 ]; then ok "a VS Code style editor is run once per file with --diff"; else no "a VS Code style editor is run once per file with --diff" "$(cat "$tmp/code.calls" 2>/dev/null)"; fi
+if grep -qv '^--diff [^ ]* [^ ]*$' "$tmp/code.calls" 2>/dev/null; then no "(each call is one pair)" "$(cat "$tmp/code.calls")"; else ok "(each call is one pair)"; fi
+# with ADIFF_EDITOR unset, adiff takes the first editor of ADIFF_EDITORS (default: zed code cursor) it finds
+rm -f "$tmp/editor.args" "$tmp/code.calls"
+(unset ADIFF_EDITOR; ADIFF_EDITORS="/nonexistent/zed $ed $tmp/codebin/code" "$adiff" e "$num" >/dev/null 2>&1)
+if [ -s "$tmp/editor.args" ] && [ ! -e "$tmp/code.calls" ]; then ok "the first editor that exists is used"; else no "the first editor that exists is used" "$(cat "$tmp/editor.args" 2>/dev/null)"; fi
+rm -f "$tmp/editor.args" "$tmp/code.calls"
+(unset ADIFF_EDITOR; ADIFF_EDITORS="$tmp/codebin/code $ed" "$adiff" e "$num" >/dev/null 2>&1)
+if [ -s "$tmp/code.calls" ] && [ ! -e "$tmp/editor.args" ]; then ok "and the order decides when several exist"; else no "and the order decides when several exist" ""; fi
+out=$(unset ADIFF_EDITOR; ADIFF_EDITORS="/nonexistent/a /nonexistent/b" "$adiff" e "$num" 2>&1); rc=$?
+if [ "$rc" != 0 ]; then ok "none found is refused"; else no "none found is refused" "$out"; fi
+has "(saying what to set)" "ADIFF_EDITOR" "$out"
 if ADIFF_EDITOR=$ed "$adiff" e 99 >/dev/null 2>&1; then no "a number that is not listed is refused" ""; else ok "a number that is not listed is refused"; fi
 if ADIFF_EDITOR=/nonexistent/editor "$adiff" e "$num" >/dev/null 2>&1; then no "a missing editor is refused" ""; else ok "a missing editor is refused"; fi
 many=$tmp/work/many
@@ -374,6 +432,17 @@ rm -f "$tmp/editor.args"
 ADIFF_EDITOR=$ed "$adiff" e "$many" >/dev/null 2>&1
 has "a path works too" "$many" "$(cat "$tmp/editor.args" 2>/dev/null)"
 if [ "$(wc -l <"$tmp/editor.args" | tr -d ' ')" = 1 ]; then ok "more than 30 files opens the folder instead"; else no "more than 30 files opens the folder instead" "$(wc -l <"$tmp/editor.args")"; fi
+
+echo "the list as JSON"
+out=$("$adiff" --list --json)
+nrows=$("$adiff" --list | grep -c .)
+if [ "$(printf '%s\n' "$out" | jq -c . | grep -c .)" = "$nrows" ] && [ "$nrows" -gt 0 ]; then ok "--json prints one JSON object per listed change"; else no "--json prints one JSON object per listed change" "$out"; fi
+has "(with the path)" "\"path\":\"$tmp/work/" "$(printf '%s\n' "$out" | jq -c .)"
+if printf '%s\n' "$out" | jq -e -s 'all(.[]; (.n|type=="number") and (.new|type=="boolean") and (.time|type=="number") and (.kind=="repo" or .kind=="note"))' >/dev/null; then ok "(typed fields: n, new, time, kind)"; else no "(typed fields: n, new, time, kind)" "$out"; fi
+if [ "$(printf '%s\n' "$out" | jq -r -s '.[0].n')" = 1 ]; then ok "(numbered as in --list)"; else no "(numbered as in --list)" "$out"; fi
+"$adiff" --list --json >/dev/null && "$adiff" seen -y >/dev/null
+if [ "$("$adiff" --list --json | jq -r -s 'map(select(.new)) | length')" = 0 ]; then ok "(new is false once seen)"; else no "(new is false once seen)" ""; fi
+if "$adiff" --list --bogus >/dev/null 2>&1; then no "an unknown option after --list is refused" ""; else ok "an unknown option after --list is refused"; fi
 
 echo "doctor"
 export CLAUDE_CONFIG_DIR=$tmp/claude
