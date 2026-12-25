@@ -173,6 +173,17 @@ In `adiff -l`: `enter` opens, `ctrl-o` commit list, `ctrl-s` mark seen, `ctrl-p`
 
 **Set your editor.** `adiff e` opens a change in Zed unless you say otherwise, so set `ADIFF_EDITOR` once in your shell's rc file: `export ADIFF_EDITOR=code` for VS Code (`cursor` and `codium` work too). `adiff e -d` then opens a diff view for each changed file, and VS Code hides the lines that did not change. tuicr's own `e` key has a setting of its own, in `~/.config/tuicr/config.toml`: `editor = "code -g {file}:{line}"`.
 
+**tuicr tips.** The review runs in tuicr, so its own commands work here too (type them with `:` and press Enter; `?` lists every key, and [tuicr's docs](https://tuicr.dev) have the rest):
+
+| Command or key | What it does |
+| --- | --- |
+| `:wrap`, or `wrap = true` in `~/.config/tuicr/config.toml` | wrap long lines instead of cutting them off |
+| `:diff` | switch between unified and side-by-side |
+| `:focus` | switch between one file at a time and all files |
+| `v`, move with `j`/`k`, then `y` | copy the selected source lines |
+| drag with Option (or Shift) held | select any text, as the terminal does it (a plain drag is captured by tuicr) |
+| `e` | open the file in your editor (the `editor` setting in the same config file) |
+
 ## 📨 Sending a review
 
 Exporting from tuicr (`y`) offers your comments to an agent. adiff puts the repo (`Worktree: <path>`) or the file (`File: <path>`) the review is about on top of tuicr's export, which gives each comment at its `file:line`:
