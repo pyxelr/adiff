@@ -458,7 +458,8 @@ edit_open() {
       code | code-insiders | codium | code-oss | cursor | windsurf)
         local i=0
         while [ "$i" -lt "${#args[@]}" ]; do
-          "${ed[@]}" "${args[@]:$i:3}"
+          # -r: every pair goes into the window that is open (or the one the first run opens)
+          "${ed[@]}" -r "${args[@]:$i:3}"
           i=$((i + 3))
         done
         return 0
