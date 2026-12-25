@@ -65,13 +65,13 @@ adiff does not replace these tools. It uses tuicr for the review itself, and the
 | Works with any agent, no skill or prompt needed | ✅ | ✅ | ❌ | ❌ |
 | Notes and configs outside git (Claude Code hook) | ✅ | ❌ | ❌ | ❌ |
 | Marks changes you haven't looked at yet | ✅ | ❌ | ❌ | ❌ |
-| Sends your comments into the agent's input | ✅ | ❌ | ❓ | ✅ |
+| Your comments go back to the agent | ✅ | ❌ | ✅ | ✅ |
 | Agent notes or replies next to the code | ❌ | ❌ | ✅ | ✅ |
 | Pull request review | ❌ | ✅ | ✅ | ✅ |
-| Jujutsu, Mercurial or Sapling | ❌ | ✅ | ✅ | ❓ |
+| Jujutsu, Mercurial or Sapling | ❌ | ✅ | ✅ | ❌ |
 | Browser view | ❌ | ❌ | ✅ | ✅ |
 
-✅ supported, ❌ not supported, ❓ not checked. This reflects each project's own documentation at the time of writing, so check theirs for the latest.
+✅ supported, ❌ not supported. This reflects each project's own documentation at the time of writing, so check theirs for the latest. How the comments get back differs: adiff pastes them into the agent's input without pressing Enter, while Hunk and agent-diff hand them over through a session the agent reads with its skill.
 
 ## 📦 Install
 
