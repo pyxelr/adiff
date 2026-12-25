@@ -10,7 +10,9 @@
 #   adiff rm <n>    remove change n (as numbered in --list) from the list; "adiff rm all" clears it
 #   adiff reset <n> make a note's current content its new baseline, so the next diff shows only
 #   (or: adiff r)   what changes from now on ("adiff reset all" does every note)
-#   adiff --list    print recent changes (a * marks one you have not opened since it last changed)
+#   adiff --list    print recent changes (a * marks one you have not opened since it last changed);
+#                   --json prints one JSON object per line instead (n, kind, path, new, edits, time,
+#                   source, session)
 #   adiff seen      mark every listed change as seen (asks first; -y skips the question)
 #   adiff seen <n>  mark change n as seen ("adiff seen --list <n>" works too; ctrl-s does it in -l)
 #   adiff clear <n> drop the comments tuicr saved for repo n (review marks stay); "adiff clear all" does
@@ -251,6 +253,16 @@ fmt() {
     who = $6 == "scan" ? "scan" : substr($5, 1, 8)
     printf "%s\t%s\t%s %-5s %-56s %-11s %4s ago  %s\n", $1, $2, new, ($1 == "git" ? "repo" : "note"), t, what, u, who
   }'
+}
+
+# rows_json: the rows as one JSON object per line: n, kind (repo or note), path, new (not opened since
+# it last changed), edits, time (epoch seconds of the last change), source (hook, scan or committed)
+# and session
+rows_json() {
+  awk -F'\t' -v OFS='\t' -v seen="$seen" '
+  BEGIN { while ((getline line < seen) > 0) { split(line, p, "\t"); s[p[1]] = p[2] } }
+  { print NR, ($1 == "git" ? "repo" : "note"), $2, ((!($2 in s) || $4 > s[$2]) ? "true" : "false"), $3, $4, $6, $5 }' |
+    jq -R -c 'split("\t") | {n: (.[0] | tonumber), kind: .[1], path: .[2], new: (.[3] == "true"), edits: (.[4] | tonumber), time: (.[5] | tonumber), source: .[6], session: (if .[7] == "-" then null else .[7] end)}'
 }
 
 # remove entries from the registry only (files and snapshots are left alone; an entry comes
@@ -858,7 +870,11 @@ case ${1:-} in
     scan_repo "$2"
     ;;
   --list)
-    rows | fmt | cut -f3- | awk '{ printf "%2d  %s\n", NR, $0 }'
+    case ${2:-} in
+      "") rows | fmt | cut -f3- | awk '{ printf "%2d  %s\n", NR, $0 }' ;;
+      --json) rows | rows_json ;;
+      *) die "usage: adiff --list [--json]" ;;
+    esac
     ;;
   doctor)
     doctor

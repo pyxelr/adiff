@@ -151,6 +151,7 @@ adiff 2            # the second most recent
 adiff ~/notes/a.md # a git repo, a path inside one, or a snapshotted file
 adiff -l           # pick from a list with fzf
 adiff --list       # print the list (a * marks one you have not opened since it changed)
+adiff --list --json  # the same as one JSON object per line, for scripts
 ```
 
 In tuicr, comment on a line with `c` then Enter, export with `y`, and pick the agent that gets the review. `:q` leaves without sending.

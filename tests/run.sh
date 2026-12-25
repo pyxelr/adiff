@@ -433,6 +433,17 @@ ADIFF_EDITOR=$ed "$adiff" e "$many" >/dev/null 2>&1
 has "a path works too" "$many" "$(cat "$tmp/editor.args" 2>/dev/null)"
 if [ "$(wc -l <"$tmp/editor.args" | tr -d ' ')" = 1 ]; then ok "more than 30 files opens the folder instead"; else no "more than 30 files opens the folder instead" "$(wc -l <"$tmp/editor.args")"; fi
 
+echo "the list as JSON"
+out=$("$adiff" --list --json)
+nrows=$("$adiff" --list | grep -c .)
+if [ "$(printf '%s\n' "$out" | jq -c . | grep -c .)" = "$nrows" ] && [ "$nrows" -gt 0 ]; then ok "--json prints one JSON object per listed change"; else no "--json prints one JSON object per listed change" "$out"; fi
+has "(with the path)" "\"path\":\"$tmp/work/" "$(printf '%s\n' "$out" | jq -c .)"
+if printf '%s\n' "$out" | jq -e -s 'all(.[]; (.n|type=="number") and (.new|type=="boolean") and (.time|type=="number") and (.kind=="repo" or .kind=="note"))' >/dev/null; then ok "(typed fields: n, new, time, kind)"; else no "(typed fields: n, new, time, kind)" "$out"; fi
+if [ "$(printf '%s\n' "$out" | jq -r -s '.[0].n')" = 1 ]; then ok "(numbered as in --list)"; else no "(numbered as in --list)" "$out"; fi
+"$adiff" --list --json >/dev/null && "$adiff" seen -y >/dev/null
+if [ "$("$adiff" --list --json | jq -r -s 'map(select(.new)) | length')" = 0 ]; then ok "(new is false once seen)"; else no "(new is false once seen)" ""; fi
+if "$adiff" --list --bogus >/dev/null 2>&1; then no "an unknown option after --list is refused" ""; else ok "an unknown option after --list is refused"; fi
+
 echo "doctor"
 export CLAUDE_CONFIG_DIR=$tmp/claude
 mkdir -p "$CLAUDE_CONFIG_DIR"
