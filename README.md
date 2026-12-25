@@ -55,6 +55,24 @@ Agents are reached through [Rex](https://www.superlogical.com/rex), the terminal
 
 The review itself happens in tuicr: adiff finds the right change to open there, and gets your comments back out to the right agent. With one agent in one repo, tuicr and a paste do nearly the same job. adiff helps most with several agents and repos open at once.
 
+## ⚖️ How it compares
+
+adiff does not replace these tools. It uses tuicr for the review itself, and the others are good at different things.
+
+| | adiff | [tuicr](https://tuicr.dev) | [Hunk](https://github.com/modem-dev/hunk) | [agent-diff](https://github.com/Newbie012/agent-diff) |
+| --- | :---: | :---: | :---: | :---: |
+| Finds what an agent changed, in any repo or folder | ✅ | ❌ | ❌ | ❌ |
+| Works with any agent, nothing asked of it | ✅ | ✅ | ❌ | ❌ |
+| Notes and configs outside git | ✅ | ❌ | ❌ | ❌ |
+| Marks changes you haven't looked at yet | ✅ | ❌ | ❌ | ❌ |
+| Sends your comments into the agent's input | ✅ | ❌ | ❓ | ✅ |
+| Agent notes or replies next to the code | ❌ | ❌ | ✅ | ✅ |
+| Pull request review | ❌ | ✅ | ✅ | ✅ |
+| Jujutsu, Mercurial or Sapling | ❌ | ✅ | ✅ | ❓ |
+| Browser view | ❌ | ❌ | ✅ | ✅ |
+
+✅ supported, ❌ not supported, ❓ not checked. This reflects each project's own documentation at the time of writing, so check theirs for the latest.
+
 ## 📦 Install
 
 ```sh
@@ -185,25 +203,6 @@ A send is refused, unless you add `--force` to `adiff send`:
 
 - an agent waiting at a prompt (a permission question, for example), where the paste could answer it
 - multi-line text to a program that has not turned on bracketed paste, where every line break would submit a line
-
-## 🔀 How it compares
-
-adiff does not replace these tools. It uses tuicr for the review itself, and the others are good at different things.
-
-| | adiff | [tuicr](https://tuicr.dev) | [Hunk](https://github.com/modem-dev/hunk) | [agent-diff](https://github.com/Newbie012/agent-diff) |
-| --- | :---: | :---: | :---: | :---: |
-| Finds what an agent changed, in any repo or folder | ✅ | ❌ | ❌ | ❌ |
-| Works with any agent, nothing asked of it | ✅ | ✅ | ❌ | ❌ |
-| Notes and configs outside git | ✅ | ❌ | ❌ | ❌ |
-| Marks changes you haven't looked at yet | ✅ | ❌ | ❌ | ❌ |
-| Sends your comments into the agent's input | ✅ | ❌ | ❓ | ✅ |
-| Agent notes or replies next to the code | ❌ | ❌ | ✅ | ✅ |
-| Pull request review | ❌ | ✅ | ✅ | ✅ |
-| Jujutsu, Mercurial or Sapling | ❌ | ✅ | ✅ | ❓ |
-| Browser view | ❌ | ❌ | ✅ | ✅ |
-| Runs on Linux and Windows | ❌ | ✅ | ✅ | ❓ |
-
-✅ supported, ❌ not supported, ❓ not checked. This reflects each project's own documentation at the time of writing, so check theirs for the latest.
 
 ## ⚙️ Settings
 
