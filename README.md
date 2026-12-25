@@ -171,6 +171,8 @@ In tuicr, comment on a line with `c` then Enter, export with `y`, and pick the a
 
 In `adiff -l`: `enter` opens, `ctrl-o` commit list, `ctrl-s` mark seen, `ctrl-p` prompts, `ctrl-r` reset baseline, `ctrl-x` remove, `esc` quits.
 
+**Set your editor.** `adiff e` opens a change in Zed unless you say otherwise, so set `ADIFF_EDITOR` once in your shell's rc file: `export ADIFF_EDITOR=code` for VS Code (`cursor` and `codium` work too). `adiff e -d` then opens a diff view for each changed file, and VS Code hides the lines that did not change. tuicr's own `e` key has a setting of its own, in `~/.config/tuicr/config.toml`: `editor = "code -g {file}:{line}"`.
+
 ## 📨 Sending a review
 
 Exporting from tuicr (`y`) offers your comments to an agent. adiff puts the repo (`Worktree: <path>`) or the file (`File: <path>`) the review is about on top of tuicr's export, which gives each comment at its `file:line`:
@@ -216,7 +218,7 @@ A send is refused, unless you add `--force` to `adiff send`:
 | `ADIFF_SCAN_DEPTH` | `3` | how deep to look for repos below a folder that is not one |
 | `ADIFF_SCAN_TTL` | `15` | seconds a scan is reused |
 | `ADIFF_COMMITTED_HOURS` | `24` | how long after an agent's last recorded edit its commits are still listed (and opened) once the repo is clean; `0` lists only uncommitted changes |
-| `ADIFF_EDITOR` | `zed` | the editor command for `adiff e` (options allowed, e.g. `code -n`) |
+| `ADIFF_EDITOR` | `zed` | the editor command for `adiff e`: `code` for VS Code (options allowed, e.g. `code -r`) |
 | `ADIFF_REX` | `rex` on `PATH` | the rex command |
 | `ADIFF_SESSIONS` | every session | only offer agents in these Rex sessions, separated by `:`, and only scan their repos (for example to keep work and personal sessions apart). The palette action always offers every session |
 
