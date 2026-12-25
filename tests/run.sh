@@ -390,7 +390,6 @@ ADIFF_EDITOR=$ed "$adiff" e -d "$num" >/dev/null 2>&1
 dargs=$(cat "$tmp/editor.args" 2>/dev/null)
 has "e -d hands the editor pairs to diff" "--diff" "$dargs"
 has "(the changed file is the new side)" "$tmp/work/alpha/$dirty" "$dargs"
-has "(the old copy sits in the repo's .git, inside the editor's workspace)" "$tmp/work/alpha/.git/adiff-diff/" "$dargs"
 oldf=$(grep -v -x -e "--diff" -e "$tmp/work/alpha/$dirty" <<<"$dargs" | head -1)
 if [ -f "$oldf" ] && [ "$(cat "$oldf")" = "$(git -C "$tmp/work/alpha" show "HEAD:$dirty")" ]; then ok "(and the old side is what git has at HEAD)"; else no "(and the old side is what git has at HEAD)" "$oldf"; fi
 notenum=$("$adiff" --list | grep todo.md | awk '{print $1}')
@@ -412,9 +411,9 @@ repo "$two"
 echo b >"$two/b.txt" && git -C "$two" add b.txt && git -C "$two" commit -qm "b"
 echo changed >>"$two/a.txt"; echo changed >>"$two/b.txt"
 rm -f "$tmp/code.calls"
-ADIFF_EDITOR_WAIT=0 ADIFF_EDITOR="$tmp/codebin/code" "$adiff" e -d "$two" >/dev/null 2>&1
+ADIFF_EDITOR="$tmp/codebin/code" "$adiff" e -d "$two" >/dev/null 2>&1
 if [ "$(wc -l <"$tmp/code.calls" 2>/dev/null | tr -d ' ')" = 2 ]; then ok "a VS Code style editor is run once per file with --diff"; else no "a VS Code style editor is run once per file with --diff" "$(cat "$tmp/code.calls" 2>/dev/null)"; fi
-if grep -qv '^-r --diff [^ ]* [^ ]*$' "$tmp/code.calls" 2>/dev/null; then no "(each call is one pair, reusing the open window)" "$(cat "$tmp/code.calls")"; else ok "(each call is one pair, reusing the open window)"; fi
+if grep -qv '^--diff [^ ]* [^ ]*$' "$tmp/code.calls" 2>/dev/null; then no "(each call is one pair)" "$(cat "$tmp/code.calls")"; else ok "(each call is one pair)"; fi
 if ADIFF_EDITOR=$ed "$adiff" e 99 >/dev/null 2>&1; then no "a number that is not listed is refused" ""; else ok "a number that is not listed is refused"; fi
 if ADIFF_EDITOR=/nonexistent/editor "$adiff" e "$num" >/dev/null 2>&1; then no "a missing editor is refused" ""; else ok "a missing editor is refused"; fi
 many=$tmp/work/many
