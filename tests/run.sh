@@ -390,6 +390,7 @@ ADIFF_EDITOR=$ed "$adiff" e -d "$num" >/dev/null 2>&1
 dargs=$(cat "$tmp/editor.args" 2>/dev/null)
 has "e -d hands the editor pairs to diff" "--diff" "$dargs"
 has "(the changed file is the new side)" "$tmp/work/alpha/$dirty" "$dargs"
+has "(the old copy sits in the repo's .git, inside the editor's workspace)" "$tmp/work/alpha/.git/adiff-diff/" "$dargs"
 oldf=$(grep -v -x -e "--diff" -e "$tmp/work/alpha/$dirty" <<<"$dargs" | head -1)
 if [ -f "$oldf" ] && [ "$(cat "$oldf")" = "$(git -C "$tmp/work/alpha" show "HEAD:$dirty")" ]; then ok "(and the old side is what git has at HEAD)"; else no "(and the old side is what git has at HEAD)" "$oldf"; fi
 notenum=$("$adiff" --list | grep todo.md | awk '{print $1}')

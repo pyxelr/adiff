@@ -401,7 +401,7 @@ clear_comments() {
 # are none, too many (over 30) or <whole> is set, or the note itself. With <diff> the editor gets
 # "--diff <old> <new>" pairs (Zed's multi-file diff; one run per pair for VS Code and its forks): old is a copy of the file as git has it (as it
 # was before the agent's commits, for a clean repo it committed in), or a note's baseline snapshot.
-# The copies live under $dir/zed-diff and are pruned after a day.
+# The copies live under the repo's .git/adiff-diff (a note's under $dir/zed-diff) and are pruned after a day.
 edit_open() {
   local kind=$1 target=$2 whole=${3:-} diff=${4:-} ed f base="" out s old
   local -a args=() rels=()
@@ -410,9 +410,15 @@ edit_open() {
     die "the editor ${ed[0]:-(empty)} was not found (set ADIFF_EDITOR, for example ADIFF_EDITOR=code)"
   fi
   if [ -n "$diff" ]; then
-    mkdir -p "$dir/zed-diff"
-    find "$dir/zed-diff" -mindepth 1 -maxdepth 1 -type d -mtime +1 -exec rm -r {} + 2>/dev/null
-    out=$(mktemp -d "$dir/zed-diff/XXXXXX") || die "cannot write under $dir/zed-diff"
+    # the old copies go inside the repo's .git, so they are within the folder the editor has open
+    # (a file outside it makes VS Code open and then merge extra windows); notes use the cache
+    base=$dir/zed-diff
+    [ "$kind" = git ] && [ -z "$whole" ] && base=$(git -C "$target" rev-parse --absolute-git-dir 2>/dev/null)/adiff-diff
+    mkdir -p "$base" 2>/dev/null || base=$dir/zed-diff
+    mkdir -p "$base"
+    find "$base" -mindepth 1 -maxdepth 1 -type d -mtime +1 -exec rm -r {} + 2>/dev/null
+    out=$(mktemp -d "$base/XXXXXX") || die "cannot write under $base"
+    base=""
   fi
   if [ "$kind" = file ]; then
     if [ -n "$diff" ]; then
