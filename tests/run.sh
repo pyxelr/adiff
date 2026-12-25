@@ -68,6 +68,7 @@ repo "$tmp/work/beta"
 hook_event PostToolUse s1 Bash "" "$tmp/work/beta"
 out=$(ADIFF_SCAN=0 "$adiff" --list)
 lacks "a clean repo touched by Bash is not listed" "/work/beta" "$out"
+sleep 1  # newer than the note recorded above: rows are ordered by whole seconds
 printf 'changed by a script\n' >"$tmp/work/beta/a.txt"
 hook_event PostToolUse s1 Bash "" "$tmp/work/beta"
 out=$(ADIFF_SCAN=0 "$adiff" --list)
