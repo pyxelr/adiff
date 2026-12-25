@@ -62,8 +62,8 @@ adiff does not replace these tools. It uses tuicr for the review itself, and the
 | | adiff | [tuicr](https://tuicr.dev) | [Hunk](https://github.com/modem-dev/hunk) | [agent-diff](https://github.com/Newbie012/agent-diff) |
 | --- | :---: | :---: | :---: | :---: |
 | Finds what an agent changed, in any repo or folder | ✅ | ❌ | ❌ | ❌ |
-| Works with any agent, nothing asked of it | ✅ | ✅ | ❌ | ❌ |
-| Notes and configs outside git | ✅ | ❌ | ❌ | ❌ |
+| Works with any agent, no skill or prompt needed | ✅ | ✅ | ❌ | ❌ |
+| Notes and configs outside git (Claude Code hook) | ✅ | ❌ | ❌ | ❌ |
 | Marks changes you haven't looked at yet | ✅ | ❌ | ❌ | ❌ |
 | Sends your comments into the agent's input | ✅ | ❌ | ❓ | ✅ |
 | Agent notes or replies next to the code | ❌ | ❌ | ✅ | ✅ |
