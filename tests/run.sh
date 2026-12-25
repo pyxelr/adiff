@@ -348,6 +348,33 @@ ADIFF_TUICR=$cstub "$adiff" clear "$num" >/dev/null 2>&1
 has "clear <n> clears one repo" "$tmp/work/alpha" "$(cat "$CLEAR_LOG")"
 if ADIFF_TUICR=$cstub "$adiff" clear 99 >/dev/null 2>&1; then no "a number that is not listed is refused" ""; else ok "a number that is not listed is refused"; fi
 
+echo "opening a change in an editor"
+ed=$tmp/editor
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" >"%s/editor.args"\n' "$tmp" >"$ed"
+chmod +x "$ed"
+num=$("$adiff" --list | grep /work/alpha | awk '{print $1}')
+dirty=$(git -C "$tmp/work/alpha" status --porcelain | head -1 | cut -c4-)
+rm -f "$tmp/editor.args"
+ADIFF_EDITOR=$ed "$adiff" e "$num" >/dev/null 2>&1
+has "e <n> opens the changed files of that repo" "$tmp/work/alpha/$dirty" "$(cat "$tmp/editor.args" 2>/dev/null)"
+rm -f "$tmp/editor.args"
+ADIFF_EDITOR=$ed "$adiff" edit "$num" >/dev/null 2>&1
+has "edit is the long form" "$tmp/work/alpha/$dirty" "$(cat "$tmp/editor.args" 2>/dev/null)"
+rm -f "$tmp/editor.args"
+ADIFF_EDITOR="$ed --wait" "$adiff" e "$num" >/dev/null 2>&1
+has "the editor command may carry options" "--wait" "$(cat "$tmp/editor.args" 2>/dev/null)"
+rm -f "$tmp/editor.args"
+ADIFF_EDITOR=$ed "$adiff" e >/dev/null 2>&1
+if [ -s "$tmp/editor.args" ]; then ok "e with no number opens the most recent change"; else no "e with no number opens the most recent change" ""; fi
+if ADIFF_EDITOR=$ed "$adiff" e 99 >/dev/null 2>&1; then no "a number that is not listed is refused" ""; else ok "a number that is not listed is refused"; fi
+if ADIFF_EDITOR=/nonexistent/editor "$adiff" e "$num" >/dev/null 2>&1; then no "a missing editor is refused" ""; else ok "a missing editor is refused"; fi
+many=$tmp/work/many
+git init -q "$many" && for i in $(seq 1 40); do echo x >"$many/f$i.txt"; done
+rm -f "$tmp/editor.args"
+ADIFF_EDITOR=$ed "$adiff" e "$many" >/dev/null 2>&1
+has "a path works too" "$many" "$(cat "$tmp/editor.args" 2>/dev/null)"
+if [ "$(wc -l <"$tmp/editor.args" | tr -d ' ')" = 1 ]; then ok "more than 30 files opens the folder instead"; else no "more than 30 files opens the folder instead" "$(wc -l <"$tmp/editor.args")"; fi
+
 echo "doctor"
 export CLAUDE_CONFIG_DIR=$tmp/claude
 mkdir -p "$CLAUDE_CONFIG_DIR"

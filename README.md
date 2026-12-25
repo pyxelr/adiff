@@ -140,6 +140,7 @@ In tuicr, comment on a line with `c` then Enter, export with `y`, and pick the a
 | Command | What it does |
 | --- | --- |
 | `adiff <n> <k>` / `adiff <n> -l` | a note's change from the k-th most recent prompt / list those prompts |
+| `adiff e [n]` (or `edit`) | open change n (default 1) in your editor: the repo's changed files (the repo folder when there are none left or over 30), or the note |
 | `adiff -c [n]` | open a repo with tuicr's commit list |
 | `adiff seen [-y]` / `adiff seen <n>` | mark all / one change as seen (`ctrl-s` in `adiff -l`) |
 | `adiff clear <n>` / `adiff clear all` | drop the comments tuicr saved for one / every listed repo |
@@ -197,6 +198,7 @@ A send is refused, unless you add `--force` to `adiff send`:
 | `ADIFF_SCAN_DEPTH` | `3` | how deep to look for repos below a folder that is not one |
 | `ADIFF_SCAN_TTL` | `15` | seconds a scan is reused |
 | `ADIFF_COMMITTED_HOURS` | `24` | how long after an agent's last recorded edit its commits are still listed (and opened) once the repo is clean; `0` lists only uncommitted changes |
+| `ADIFF_EDITOR` | `zed` | the editor command for `adiff e` (options allowed, e.g. `code -n`) |
 | `ADIFF_REX` | `rex` on `PATH` | the rex command |
 | `ADIFF_SESSIONS` | every session | only offer agents in these Rex sessions, separated by `:`, and only scan their repos (for example to keep work and personal sessions apart). The palette action always offers every session |
 

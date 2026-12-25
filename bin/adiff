@@ -15,6 +15,8 @@
 #   adiff seen <n>  mark change n as seen ("adiff seen --list <n>" works too; ctrl-s does it in -l)
 #   adiff clear <n> drop the comments tuicr saved for repo n (review marks stay); "adiff clear all" does
 #                   every listed repo, after asking (-y skips the question)
+#   adiff e [n]     open change n (default 1) in your editor: the repo's changed files, or the note
+#   (or: edit)      (ADIFF_EDITOR, default zed; over 30 changed files opens the repo folder)
 #   adiff -c [n]    the n-th change (default 1) or a repo path with tuicr's commit list: pick commits
 #                   to review, besides the staged and unstaged changes
 #   adiff doctor    check the setup: tools, tuicr, the Claude Code hook, Rex and the scan
@@ -42,6 +44,7 @@
 #                      after the last edit, showing the commits (default 24, 0: only uncommitted)
 #   ADIFF_TUICR        the tuicr command (default: the one that ships with adiff, else tuicr on PATH;
 #                      empty: show diffs in delta)
+#   ADIFF_EDITOR       the editor command for "adiff e" (default zed; options allowed, e.g. "code -n")
 #   ADIFF_REX          the rex command (default: rex on PATH, used when running inside Rex)
 #   ADIFF_SESSIONS     only offer (and scan the repos of) agents in these Rex sessions, separated by ":"
 
@@ -389,6 +392,31 @@ clear_comments() {
     (cd "$r" && "$(tuicr_bin)" review clearc --session "$slug" --repo . >/dev/null 2>&1) && n=$((n + 1))
   done <<<"$slugs"
   echo "$n"
+}
+
+# edit_open <kind> <target>: open a change in your editor ($ADIFF_EDITOR, default zed): the changed
+# files of a repo, or the repo folder when there are none left (committed) or too many (over 30),
+# or the note itself.
+edit_open() {
+  local kind=$1 target=$2 ed f
+  local -a args=()
+  read -r -a ed <<<"${ADIFF_EDITOR:-zed}"
+  if [ -z "${ed[0]:-}" ] || ! { command -v "${ed[0]}" >/dev/null 2>&1 || [ -x "${ed[0]}" ]; }; then
+    die "the editor ${ed[0]:-(empty)} was not found (set ADIFF_EDITOR, for example ADIFF_EDITOR=code)"
+  fi
+  if [ "$kind" = file ]; then
+    args=("$target")
+  else
+    while IFS= read -r -d '' f; do
+      [ -e "$target/$f" ] && args+=("$target/$f")
+    done < <({
+      git -C "$target" diff --name-only -z HEAD 2>/dev/null || git -C "$target" diff --name-only -z --cached
+      git -C "$target" diff --name-only -z
+      git -C "$target" ls-files -o --exclude-standard -z
+    } | sort -zu)
+    { [ "${#args[@]}" -gt 0 ] && [ "${#args[@]}" -le 30 ]; } || args=("$target")
+  fi
+  "${ed[@]}" "${args[@]}"
 }
 
 # offer <review file>: paste it into an agent you pick; kept when you cancel or the send fails.
@@ -833,6 +861,25 @@ case ${1:-} in
       target=$(git -C "$t" rev-parse --show-toplevel 2>/dev/null) || die "$t is not in a git repo"
     fi
     show_commit_list "$target"
+    ;;
+  e | edit)
+    t=${2:-1}
+    if [[ $t =~ ^[0-9]+$ ]] && [ ! -e "$t" ]; then
+      row=$(rows "$t" | sed -n "${t}p")
+      [ -n "$row" ] || die "no change number $t (see adiff --list)"
+      IFS=$'\t' read -r kind target _ <<<"$row"
+    else
+      [ -e "$t" ] || die "$t does not exist"
+      d=$t
+      [ -d "$d" ] || d=$(dirname "$d")
+      if target=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null); then
+        kind=git
+      else
+        kind="file"
+        target="$(cd "$d" && pwd)/$(basename "$t")"
+      fi
+    fi
+    edit_open "$kind" "$target"
     ;;
   agents)
     list_agents "${2:-}"
