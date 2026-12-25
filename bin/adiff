@@ -48,7 +48,7 @@
 #   ADIFF_REX          the rex command (default: rex on PATH, used when running inside Rex)
 #   ADIFF_SESSIONS     only offer (and scan the repos of) agents in these Rex sessions, separated by ":"
 
-version=0.1.3
+version=0.1.4
 
 dir=${ADIFF_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/adiff}
 reg=$dir/registry.tsv
