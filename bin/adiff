@@ -398,7 +398,7 @@ clear_comments() {
 # edit_open <kind> <target> [whole] [diff]: open a change in your editor ($ADIFF_EDITOR, default zed):
 # the changed files of a repo (or of the commits the agent made in it), or the repo folder when there
 # are none, too many (over 30) or <whole> is set, or the note itself. With <diff> the editor gets
-# "--diff <old> <new>" pairs (Zed's multi-file diff): old is a copy of the file as git has it (as it
+# "--diff <old> <new>" pairs (Zed's multi-file diff; one run per pair for VS Code and its forks): old is a copy of the file as git has it (as it
 # was before the agent's commits, for a clean repo it committed in), or a note's baseline snapshot.
 # The copies live under $dir/zed-diff and are pruned after a day.
 edit_open() {
@@ -451,6 +451,19 @@ edit_open() {
     else
       for f in "${rels[@]}"; do args+=("$target/$f"); done
     fi
+  fi
+  # VS Code and its forks take one --diff pair per run; Zed takes several
+  if [ "${args[0]:-}" = --diff ]; then
+    case ${ed[0]##*/} in
+      code | code-insiders | codium | code-oss | cursor | windsurf)
+        local i=0
+        while [ "$i" -lt "${#args[@]}" ]; do
+          "${ed[@]}" "${args[@]:$i:3}"
+          i=$((i + 3))
+        done
+        return 0
+        ;;
+    esac
   fi
   "${ed[@]}" "${args[@]}"
 }

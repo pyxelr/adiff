@@ -402,6 +402,18 @@ if [ -n "$notenum" ]; then
 else
   no "e -d on a note diffs it against its baseline" "no todo.md row in the list"
 fi
+# VS Code's --diff takes one pair, so it is run once per file
+mkdir -p "$tmp/codebin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/code.calls"\n' "$tmp" >"$tmp/codebin/code"
+chmod +x "$tmp/codebin/code"
+two=$tmp/work/two
+repo "$two"
+echo b >"$two/b.txt" && git -C "$two" add b.txt && git -C "$two" commit -qm "b"
+echo changed >>"$two/a.txt"; echo changed >>"$two/b.txt"
+rm -f "$tmp/code.calls"
+ADIFF_EDITOR="$tmp/codebin/code" "$adiff" e -d "$two" >/dev/null 2>&1
+if [ "$(wc -l <"$tmp/code.calls" 2>/dev/null | tr -d ' ')" = 2 ]; then ok "a VS Code style editor is run once per file with --diff"; else no "a VS Code style editor is run once per file with --diff" "$(cat "$tmp/code.calls" 2>/dev/null)"; fi
+if grep -qv '^--diff [^ ]* [^ ]*$' "$tmp/code.calls" 2>/dev/null; then no "(each call is one pair)" "$(cat "$tmp/code.calls")"; else ok "(each call is one pair)"; fi
 if ADIFF_EDITOR=$ed "$adiff" e 99 >/dev/null 2>&1; then no "a number that is not listed is refused" ""; else ok "a number that is not listed is refused"; fi
 if ADIFF_EDITOR=/nonexistent/editor "$adiff" e "$num" >/dev/null 2>&1; then no "a missing editor is refused" ""; else ok "a missing editor is refused"; fi
 many=$tmp/work/many
