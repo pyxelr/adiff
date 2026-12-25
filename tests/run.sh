@@ -372,6 +372,15 @@ has "the editor command may carry options" "--wait" "$(cat "$tmp/editor.args" 2>
 rm -f "$tmp/editor.args"
 ADIFF_EDITOR=$ed "$adiff" e >/dev/null 2>&1
 if [ -s "$tmp/editor.args" ]; then ok "e with no number opens the most recent change"; else no "e with no number opens the most recent change" ""; fi
+rm -f "$tmp/editor.args"
+ADIFF_EDITOR=$ed "$adiff" e -r "$num" >/dev/null 2>&1
+if [ "$(cat "$tmp/editor.args" 2>/dev/null)" = "$tmp/work/alpha" ]; then ok "e -r <n> opens the whole repo"; else no "e -r <n> opens the whole repo" "$(cat "$tmp/editor.args" 2>/dev/null)"; fi
+rm -f "$tmp/editor.args"
+ADIFF_EDITOR=$ed "$adiff" e "$num" --repo >/dev/null 2>&1
+if [ "$(cat "$tmp/editor.args" 2>/dev/null)" = "$tmp/work/alpha" ]; then ok "--repo works after the number too"; else no "--repo works after the number too" "$(cat "$tmp/editor.args" 2>/dev/null)"; fi
+rm -f "$tmp/editor.args"
+ADIFF_EDITOR=$ed "$adiff" e -r >/dev/null 2>&1
+if [ -s "$tmp/editor.args" ]; then ok "e -r alone opens the whole repo of the most recent change"; else no "e -r alone opens the whole repo of the most recent change" ""; fi
 if ADIFF_EDITOR=$ed "$adiff" e 99 >/dev/null 2>&1; then no "a number that is not listed is refused" ""; else ok "a number that is not listed is refused"; fi
 if ADIFF_EDITOR=/nonexistent/editor "$adiff" e "$num" >/dev/null 2>&1; then no "a missing editor is refused" ""; else ok "a missing editor is refused"; fi
 many=$tmp/work/many

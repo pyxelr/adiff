@@ -15,8 +15,9 @@
 #   adiff seen <n>  mark change n as seen ("adiff seen --list <n>" works too; ctrl-s does it in -l)
 #   adiff clear <n> drop the comments tuicr saved for repo n (review marks stay); "adiff clear all" does
 #                   every listed repo, after asking (-y skips the question)
-#   adiff e [n]     open change n (default 1) in your editor: the repo's changed files, or the note
-#   (or: edit)      (also the files of the agent's commits; ADIFF_EDITOR, default zed; over 30 opens the folder)
+#   adiff e [n]     open change n (default 1) in your editor: the repo's changed files (or those of the
+#   (or: edit)      agent's commits), or the note; -r (--repo) opens the whole repo instead
+#                   (ADIFF_EDITOR, default zed; more than 30 changed files opens the folder)
 #   adiff -c [n]    the n-th change (default 1) or a repo path with tuicr's commit list: pick commits
 #                   to review, besides the staged and unstaged changes
 #   adiff doctor    check the setup: tools, tuicr, the Claude Code hook, Rex and the scan
@@ -395,16 +396,18 @@ clear_comments() {
 }
 
 # edit_open <kind> <target>: open a change in your editor ($ADIFF_EDITOR, default zed): the changed
-# files of a repo (or of the commits the agent made in it), or the repo folder when there are none or
-# too many (over 30), or the note itself.
+# files of a repo (or of the commits the agent made in it), or the repo folder when there are none,
+# too many (over 30) or <whole> is set, or the note itself.
 edit_open() {
-  local kind=$1 target=$2 ed f base
+  local kind=$1 target=$2 whole=${3:-} ed f base
   local -a args=()
   read -r -a ed <<<"${ADIFF_EDITOR:-zed}"
   if [ -z "${ed[0]:-}" ] || ! { command -v "${ed[0]}" >/dev/null 2>&1 || [ -x "${ed[0]}" ]; }; then
     die "the editor ${ed[0]:-(empty)} was not found (set ADIFF_EDITOR, for example ADIFF_EDITOR=code)"
   fi
   if [ "$kind" = file ]; then
+    args=("$target")
+  elif [ -n "$whole" ]; then
     args=("$target")
   else
     while IFS= read -r -d '' f; do
@@ -874,7 +877,14 @@ case ${1:-} in
     show_commit_list "$target"
     ;;
   e | edit)
-    t=${2:-1}
+    shift
+    t=1 whole=""
+    for a in "$@"; do
+      case $a in
+        -r | --repo) whole=1 ;;
+        *) t=$a ;;
+      esac
+    done
     if [[ $t =~ ^[0-9]+$ ]] && [ ! -e "$t" ]; then
       row=$(rows "$t" | sed -n "${t}p")
       [ -n "$row" ] || die "no change number $t (see adiff --list)"
@@ -890,7 +900,7 @@ case ${1:-} in
         target="$(cd "$d" && pwd)/$(basename "$t")"
       fi
     fi
-    edit_open "$kind" "$target"
+    edit_open "$kind" "$target" "$whole"
     ;;
   agents)
     list_agents "${2:-}"
