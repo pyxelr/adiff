@@ -17,7 +17,7 @@
 #                   every listed repo, after asking (-y skips the question)
 #   adiff e [n]     open change n (default 1) in your editor: the repo's changed files (or those of the
 #   (or: edit)      agent's commits), or the note; -r (--repo) opens the whole repo instead
-#                   (ADIFF_EDITOR, default zed; more than 30 changed files opens the folder)
+#                   (ADIFF_EDITOR, else zed, code or cursor; more than 30 changed files opens the folder)
 #   adiff -c [n]    the n-th change (default 1) or a repo path with tuicr's commit list: pick commits
 #                   to review, besides the staged and unstaged changes
 #   adiff doctor    check the setup: tools, tuicr, the Claude Code hook, Rex and the scan
@@ -45,7 +45,9 @@
 #                      after the last edit, showing the commits (default 24, 0: only uncommitted)
 #   ADIFF_TUICR        the tuicr command (default: the one that ships with adiff, else tuicr on PATH;
 #                      empty: show diffs in delta)
-#   ADIFF_EDITOR       the editor command for "adiff e" (default zed; options allowed, e.g. "code -n")
+#   ADIFF_EDITOR       the editor command for "adiff e" (options allowed, e.g. "code -n"); unset: the first
+#                      of ADIFF_EDITORS that is installed
+#   ADIFF_EDITORS      editors to look for, in order, when ADIFF_EDITOR is unset (default "zed code cursor")
 #   ADIFF_REX          the rex command (default: rex on PATH, used when running inside Rex)
 #   ADIFF_SESSIONS     only offer (and scan the repos of) agents in these Rex sessions, separated by ":"
 
@@ -395,7 +397,7 @@ clear_comments() {
   echo "$n"
 }
 
-# edit_open <kind> <target> [whole] [diff]: open a change in your editor ($ADIFF_EDITOR, default zed):
+# edit_open <kind> <target> [whole] [diff]: open a change in your editor ($ADIFF_EDITOR, else the first of zed, code, cursor that is installed):
 # the changed files of a repo (or of the commits the agent made in it), or the repo folder when there
 # are none, too many (over 30) or <whole> is set, or the note itself. With <diff> the editor gets
 # "--diff <old> <new>" pairs (Zed's multi-file diff; one run per pair for VS Code and its forks): old is a copy of the file as git has it (as it
@@ -404,9 +406,17 @@ clear_comments() {
 edit_open() {
   local kind=$1 target=$2 whole=${3:-} diff=${4:-} ed f base="" out s old
   local -a args=() rels=()
-  read -r -a ed <<<"${ADIFF_EDITOR:-zed}"
-  if [ -z "${ed[0]:-}" ] || ! { command -v "${ed[0]}" >/dev/null 2>&1 || [ -x "${ed[0]}" ]; }; then
-    die "the editor ${ed[0]:-(empty)} was not found (set ADIFF_EDITOR, for example ADIFF_EDITOR=code)"
+  if [ -n "${ADIFF_EDITOR:-}" ]; then
+    read -r -a ed <<<"$ADIFF_EDITOR"
+    if ! { command -v "${ed[0]}" >/dev/null 2>&1 || [ -x "${ed[0]}" ]; }; then
+      die "the editor ${ed[0]} was not found (set ADIFF_EDITOR, for example ADIFF_EDITOR=code)"
+    fi
+  else
+    # no editor named: the first of ADIFF_EDITORS (zed code cursor) that is installed
+    for f in ${ADIFF_EDITORS:-zed code cursor}; do
+      if command -v "$f" >/dev/null 2>&1 || [ -x "$f" ]; then ed=("$f"); break; fi
+    done
+    [ -n "${ed[0]:-}" ] || die "no editor found (looked for ${ADIFF_EDITORS:-zed code cursor}); set ADIFF_EDITOR, for example ADIFF_EDITOR=code"
   fi
   if [ -n "$diff" ]; then
     mkdir -p "$dir/zed-diff"

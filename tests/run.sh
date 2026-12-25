@@ -414,6 +414,16 @@ rm -f "$tmp/code.calls"
 ADIFF_EDITOR="$tmp/codebin/code" "$adiff" e -d "$two" >/dev/null 2>&1
 if [ "$(wc -l <"$tmp/code.calls" 2>/dev/null | tr -d ' ')" = 2 ]; then ok "a VS Code style editor is run once per file with --diff"; else no "a VS Code style editor is run once per file with --diff" "$(cat "$tmp/code.calls" 2>/dev/null)"; fi
 if grep -qv '^--diff [^ ]* [^ ]*$' "$tmp/code.calls" 2>/dev/null; then no "(each call is one pair)" "$(cat "$tmp/code.calls")"; else ok "(each call is one pair)"; fi
+# with ADIFF_EDITOR unset, adiff takes the first editor of ADIFF_EDITORS (default: zed code cursor) it finds
+rm -f "$tmp/editor.args" "$tmp/code.calls"
+(unset ADIFF_EDITOR; ADIFF_EDITORS="/nonexistent/zed $ed $tmp/codebin/code" "$adiff" e "$num" >/dev/null 2>&1)
+if [ -s "$tmp/editor.args" ] && [ ! -e "$tmp/code.calls" ]; then ok "the first editor that exists is used"; else no "the first editor that exists is used" "$(cat "$tmp/editor.args" 2>/dev/null)"; fi
+rm -f "$tmp/editor.args" "$tmp/code.calls"
+(unset ADIFF_EDITOR; ADIFF_EDITORS="$tmp/codebin/code $ed" "$adiff" e "$num" >/dev/null 2>&1)
+if [ -s "$tmp/code.calls" ] && [ ! -e "$tmp/editor.args" ]; then ok "and the order decides when several exist"; else no "and the order decides when several exist" ""; fi
+out=$(unset ADIFF_EDITOR; ADIFF_EDITORS="/nonexistent/a /nonexistent/b" "$adiff" e "$num" 2>&1); rc=$?
+if [ "$rc" != 0 ]; then ok "none found is refused"; else no "none found is refused" "$out"; fi
+has "(saying what to set)" "ADIFF_EDITOR" "$out"
 if ADIFF_EDITOR=$ed "$adiff" e 99 >/dev/null 2>&1; then no "a number that is not listed is refused" ""; else ok "a number that is not listed is refused"; fi
 if ADIFF_EDITOR=/nonexistent/editor "$adiff" e "$num" >/dev/null 2>&1; then no "a missing editor is refused" ""; else ok "a missing editor is refused"; fi
 many=$tmp/work/many

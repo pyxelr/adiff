@@ -171,7 +171,7 @@ In tuicr, comment on a line with `c` then Enter, export with `y`, and pick the a
 
 In `adiff -l`: `enter` opens, `ctrl-o` commit list, `ctrl-s` mark seen, `ctrl-p` prompts, `ctrl-r` reset baseline, `ctrl-x` remove, `esc` quits.
 
-**Set your editor.** `adiff e` opens a change in Zed unless you say otherwise, so set `ADIFF_EDITOR` once in your shell's rc file: `export ADIFF_EDITOR=code` for VS Code (`cursor` and `codium` work too). `adiff e -d` then opens a diff view for each changed file, and VS Code hides the lines that did not change. tuicr's own `e` key has a setting of its own, in `~/.config/tuicr/config.toml`: `editor = "code -g {file}:{line}"`.
+**Set your editor.** `adiff e` opens a change in the first of Zed, VS Code and Cursor that it finds (`zed`, `code`, `cursor` on your `PATH`). To choose one, set `ADIFF_EDITOR` once in your shell's rc file: `export ADIFF_EDITOR=code` for VS Code (`codium` works too), or reorder the search with `ADIFF_EDITORS`. `adiff e -d` then opens a diff view for each changed file, and VS Code hides the lines that did not change. tuicr's own `e` key has a setting of its own, in `~/.config/tuicr/config.toml`: `editor = "code -g {file}:{line}"`.
 
 **tuicr tips.** The review runs in tuicr, so its own commands work here too (type them with `:` and press Enter; `?` lists every key, and [tuicr's docs](https://tuicr.dev) have the rest):
 
@@ -229,7 +229,8 @@ A send is refused, unless you add `--force` to `adiff send`:
 | `ADIFF_SCAN_DEPTH` | `3` | how deep to look for repos below a folder that is not one |
 | `ADIFF_SCAN_TTL` | `15` | seconds a scan is reused |
 | `ADIFF_COMMITTED_HOURS` | `24` | how long after an agent's last recorded edit its commits are still listed (and opened) once the repo is clean; `0` lists only uncommitted changes |
-| `ADIFF_EDITOR` | `zed` | the program `adiff e` opens changes in, for example `code` for VS Code or `cursor`. Add options in the same value, such as `code -r` |
+| `ADIFF_EDITOR` | the first of `zed`, `code`, `cursor` that is installed | the program `adiff e` opens changes in, for example `code` for VS Code. Add options in the same value, such as `code -r` |
+| `ADIFF_EDITORS` | `zed code cursor` | the editors to look for, in order, when `ADIFF_EDITOR` is not set |
 | `ADIFF_REX` | `rex` on `PATH` | the rex command |
 | `ADIFF_SESSIONS` | every session | only offer agents in these Rex sessions, separated by `:`, and only scan their repos (for example to keep work and personal sessions apart). The palette action always offers every session |
 
