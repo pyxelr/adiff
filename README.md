@@ -55,6 +55,24 @@ Agents are reached through [Rex](https://www.superlogical.com/rex), the terminal
 
 The review itself happens in tuicr: adiff finds the right change to open there, and gets your comments back out to the right agent. With one agent in one repo, tuicr and a paste do nearly the same job. adiff helps most with several agents and repos open at once.
 
+## ⚖️ How it compares
+
+adiff does not replace these tools. It uses tuicr for the review itself, and the others are good at different things.
+
+| | adiff | [tuicr](https://tuicr.dev) | [Hunk](https://github.com/modem-dev/hunk) | [agent-diff](https://github.com/Newbie012/agent-diff) |
+| --- | :---: | :---: | :---: | :---: |
+| Finds what an agent changed, in any repo or folder | ✅ | ❌ | ❌ | ❌ |
+| Works with any agent, no skill or prompt needed | ✅ | ✅ | ❌ | ❌ |
+| Notes and configs outside git (Claude Code hook) | ✅ | ❌ | ❌ | ❌ |
+| Marks changes you haven't looked at yet | ✅ | ❌ | ❌ | ❌ |
+| Your comments go back to the agent | ✅ | ❌ | ✅ | ✅ |
+| Agent notes or replies next to the code | ❌ | ❌ | ✅ | ✅ |
+| Pull request review | ❌ | ✅ | ✅ | ✅ |
+| Jujutsu, Mercurial or Sapling | ❌ | ✅ | ✅ | ❌ |
+| Browser view | ❌ | ❌ | ✅ | ✅ |
+
+✅ supported, ❌ not supported. This reflects each project's own documentation at the time of writing, so check theirs for the latest. How the comments get back differs: adiff pastes them into the agent's input without pressing Enter, while Hunk and agent-diff hand them over through a session the agent reads with its skill.
+
 ## 📦 Install
 
 ```sh
@@ -140,6 +158,7 @@ In tuicr, comment on a line with `c` then Enter, export with `y`, and pick the a
 | Command | What it does |
 | --- | --- |
 | `adiff <n> <k>` / `adiff <n> -l` | a note's change from the k-th most recent prompt / list those prompts |
+| `adiff e [n]` (or `edit`) | open change n (default 1) in your editor: the repo's changed files (the repo folder when there are none left or over 30), or the note |
 | `adiff -c [n]` | open a repo with tuicr's commit list |
 | `adiff seen [-y]` / `adiff seen <n>` | mark all / one change as seen (`ctrl-s` in `adiff -l`) |
 | `adiff clear <n>` / `adiff clear all` | drop the comments tuicr saved for one / every listed repo |
@@ -197,6 +216,7 @@ A send is refused, unless you add `--force` to `adiff send`:
 | `ADIFF_SCAN_DEPTH` | `3` | how deep to look for repos below a folder that is not one |
 | `ADIFF_SCAN_TTL` | `15` | seconds a scan is reused |
 | `ADIFF_COMMITTED_HOURS` | `24` | how long after an agent's last recorded edit its commits are still listed (and opened) once the repo is clean; `0` lists only uncommitted changes |
+| `ADIFF_EDITOR` | `zed` | the editor command for `adiff e` (options allowed, e.g. `code -n`) |
 | `ADIFF_REX` | `rex` on `PATH` | the rex command |
 | `ADIFF_SESSIONS` | every session | only offer agents in these Rex sessions, separated by `:`, and only scan their repos (for example to keep work and personal sessions apart). The palette action always offers every session |
 
