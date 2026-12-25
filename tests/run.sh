@@ -95,6 +95,9 @@ chmod +x "$ed0"
 out=$(ADIFF_SCAN=0 ADIFF_EDITOR=$ed0 "$adiff" e 1 2>&1)
 has "adiff e opens the files the agent committed" "$tmp/work/gamma/a.txt" "$out"
 if grep -qx "$tmp/work/gamma" <<<"$out"; then no "(not the whole folder)" "$out"; else ok "(not the whole folder)"; fi
+out=$(ADIFF_SCAN=0 ADIFF_EDITOR=$ed0 "$adiff" e -d 1 2>&1)
+oldg=$(grep -v -x -e "--diff" -e "$tmp/work/gamma/a.txt" <<<"$out" | head -1)
+if [ -f "$oldg" ] && [ "$(cat "$oldg")" = "one" ]; then ok "e -d for committed work diffs against where the agent's commits start"; else no "e -d for committed work diffs against where the agent's commits start" "$oldg: $(cat "$oldg" 2>/dev/null)"; fi
 # an edit recorded two days ago is past the default day: not listed
 old=$(($(date +%s) - 172800))
 awk -F'\t' -v OFS='\t' -v t="$old" '$2 ~ /\/work\/gamma$/ { $4 = t } { print }' "$ADIFF_DIR/registry.tsv" >"$ADIFF_DIR/registry.new" && mv "$ADIFF_DIR/registry.new" "$ADIFF_DIR/registry.tsv"
@@ -382,6 +385,23 @@ if [ "$(cat "$tmp/editor.args" 2>/dev/null)" = "$tmp/work/alpha" ]; then ok "--r
 rm -f "$tmp/editor.args"
 ADIFF_EDITOR=$ed "$adiff" e -r >/dev/null 2>&1
 if [ -s "$tmp/editor.args" ]; then ok "e -r alone opens the whole repo of the most recent change"; else no "e -r alone opens the whole repo of the most recent change" ""; fi
+rm -f "$tmp/editor.args"
+ADIFF_EDITOR=$ed "$adiff" e -d "$num" >/dev/null 2>&1
+dargs=$(cat "$tmp/editor.args" 2>/dev/null)
+has "e -d hands the editor pairs to diff" "--diff" "$dargs"
+has "(the changed file is the new side)" "$tmp/work/alpha/$dirty" "$dargs"
+oldf=$(grep -v -x -e "--diff" -e "$tmp/work/alpha/$dirty" <<<"$dargs" | head -1)
+if [ -f "$oldf" ] && [ "$(cat "$oldf")" = "$(git -C "$tmp/work/alpha" show "HEAD:$dirty")" ]; then ok "(and the old side is what git has at HEAD)"; else no "(and the old side is what git has at HEAD)" "$oldf"; fi
+notenum=$("$adiff" --list | grep todo.md | awk '{print $1}')
+rm -f "$tmp/editor.args"
+if [ -n "$notenum" ]; then
+  ADIFF_EDITOR=$ed "$adiff" e -d "$notenum" >/dev/null 2>&1
+  nargs=$(cat "$tmp/editor.args" 2>/dev/null)
+  has "e -d on a note diffs it against its baseline" "--diff" "$nargs"
+  has "(the note itself is the new side)" "todo.md" "$nargs"
+else
+  no "e -d on a note diffs it against its baseline" "no todo.md row in the list"
+fi
 if ADIFF_EDITOR=$ed "$adiff" e 99 >/dev/null 2>&1; then no "a number that is not listed is refused" ""; else ok "a number that is not listed is refused"; fi
 if ADIFF_EDITOR=/nonexistent/editor "$adiff" e "$num" >/dev/null 2>&1; then no "a missing editor is refused" ""; else ok "a missing editor is refused"; fi
 many=$tmp/work/many

@@ -158,7 +158,7 @@ In tuicr, comment on a line with `c` then Enter, export with `y`, and pick the a
 | Command | What it does |
 | --- | --- |
 | `adiff <n> <k>` / `adiff <n> -l` | a note's change from the k-th most recent prompt / list those prompts |
-| `adiff e [n]` (or `edit`), `adiff e -r [n]` | open change n (default 1) in your editor: the repo's changed files (or the files of the commits the agent made, when it already committed), the repo folder when there are none or over 30, or the note; `-r` opens the whole repo instead |
+| `adiff e [n]` (or `edit`), `adiff e -r [n]`, `adiff e -d [n]` | open change n (default 1) in your editor: the repo's changed files (or the files of the commits the agent made, when it already committed), the repo folder when there are none or over 30, or the note; `-r` opens the whole repo instead, `-d` a multi-file diff view in Zed (it runs `zed --diff <old> <new>` for each file; the old copies are kept for a day) |
 | `adiff -c [n]` | open a repo with tuicr's commit list |
 | `adiff seen [-y]` / `adiff seen <n>` | mark all / one change as seen (`ctrl-s` in `adiff -l`) |
 | `adiff clear <n>` / `adiff clear all` | drop the comments tuicr saved for one / every listed repo |

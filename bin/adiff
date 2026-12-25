@@ -395,33 +395,62 @@ clear_comments() {
   echo "$n"
 }
 
-# edit_open <kind> <target>: open a change in your editor ($ADIFF_EDITOR, default zed): the changed
-# files of a repo (or of the commits the agent made in it), or the repo folder when there are none,
-# too many (over 30) or <whole> is set, or the note itself.
+# edit_open <kind> <target> [whole] [diff]: open a change in your editor ($ADIFF_EDITOR, default zed):
+# the changed files of a repo (or of the commits the agent made in it), or the repo folder when there
+# are none, too many (over 30) or <whole> is set, or the note itself. With <diff> the editor gets
+# "--diff <old> <new>" pairs (Zed's multi-file diff): old is a copy of the file as git has it (as it
+# was before the agent's commits, for a clean repo it committed in), or a note's baseline snapshot.
+# The copies live under $dir/zed-diff and are pruned after a day.
 edit_open() {
-  local kind=$1 target=$2 whole=${3:-} ed f base
-  local -a args=()
+  local kind=$1 target=$2 whole=${3:-} diff=${4:-} ed f base="" out s old
+  local -a args=() rels=()
   read -r -a ed <<<"${ADIFF_EDITOR:-zed}"
   if [ -z "${ed[0]:-}" ] || ! { command -v "${ed[0]}" >/dev/null 2>&1 || [ -x "${ed[0]}" ]; }; then
     die "the editor ${ed[0]:-(empty)} was not found (set ADIFF_EDITOR, for example ADIFF_EDITOR=code)"
   fi
+  if [ -n "$diff" ]; then
+    mkdir -p "$dir/zed-diff"
+    find "$dir/zed-diff" -mindepth 1 -maxdepth 1 -type d -mtime +1 -exec rm -r {} + 2>/dev/null
+    out=$(mktemp -d "$dir/zed-diff/XXXXXX") || die "cannot write under $dir/zed-diff"
+  fi
   if [ "$kind" = file ]; then
-    args=("$target")
+    if [ -n "$diff" ]; then
+      s=$(snapshot_of "$target")
+      [ -n "$s" ] || die "no snapshot of $target to diff against"
+      old=$s/content
+      if [ -e "$s/new" ]; then old=$out/empty; : >"$old"; fi
+      args=(--diff "$old" "$target")
+    else
+      args=("$target")
+    fi
   elif [ -n "$whole" ]; then
     args=("$target")
   else
+    # a clean repo the agent committed in: the files of those commits, from where they start
+    if [ -z "$(git -C "$target" status --porcelain 2>/dev/null)" ]; then
+      base=$(recorded_base "$target") || base=""
+    fi
     while IFS= read -r -d '' f; do
-      [ -e "$target/$f" ] && args+=("$target/$f")
+      [ -e "$target/$f" ] && rels+=("$f")
     done < <({
       git -C "$target" diff --name-only -z HEAD 2>/dev/null || git -C "$target" diff --name-only -z --cached
       git -C "$target" diff --name-only -z
       git -C "$target" ls-files -o --exclude-standard -z
-      # a clean repo the agent committed in: the files of those commits
-      if base=$(recorded_base "$target") && [ -z "$(git -C "$target" status --porcelain 2>/dev/null)" ]; then
-        git -C "$target" diff --name-only -z "$base" HEAD
-      fi
+      [ -z "$base" ] || git -C "$target" diff --name-only -z "$base" HEAD
     } | sort -zu)
-    { [ "${#args[@]}" -gt 0 ] && [ "${#args[@]}" -le 30 ]; } || args=("$target")
+    if [ "${#rels[@]}" -eq 0 ] || [ "${#rels[@]}" -gt 30 ]; then
+      args=("$target")
+      [ -z "$diff" ] || echo "adiff: ${#rels[@]} changed files, so the folder is opened without a diff view" >&2
+    elif [ -n "$diff" ]; then
+      [ -n "$base" ] || base=HEAD
+      for f in "${rels[@]}"; do
+        mkdir -p "$out/old/$(dirname "$f")"
+        git -C "$target" show "$base:$f" >"$out/old/$f" 2>/dev/null || : >"$out/old/$f"
+        args+=(--diff "$out/old/$f" "$target/$f")
+      done
+    else
+      for f in "${rels[@]}"; do args+=("$target/$f"); done
+    fi
   fi
   "${ed[@]}" "${args[@]}"
 }
@@ -878,10 +907,11 @@ case ${1:-} in
     ;;
   e | edit)
     shift
-    t=1 whole=""
+    t=1 whole="" diff=""
     for a in "$@"; do
       case $a in
         -r | --repo) whole=1 ;;
+        -d | --diff) diff=1 ;;
         *) t=$a ;;
       esac
     done
@@ -900,7 +930,7 @@ case ${1:-} in
         target="$(cd "$d" && pwd)/$(basename "$t")"
       fi
     fi
-    edit_open "$kind" "$target" "$whole"
+    edit_open "$kind" "$target" "$whole" "$diff"
     ;;
   agents)
     list_agents "${2:-}"
