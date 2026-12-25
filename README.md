@@ -230,6 +230,7 @@ A send is refused, unless you add `--force` to `adiff send`:
 | `ADIFF_SCAN_TTL` | `15` | seconds a scan is reused |
 | `ADIFF_COMMITTED_HOURS` | `24` | how long after an agent's last recorded edit its commits are still listed (and opened) once the repo is clean; `0` lists only uncommitted changes |
 | `ADIFF_EDITOR` | `zed` | the program `adiff e` opens changes in, for example `code` for VS Code or `cursor`. Add options in the same value, such as `code -r` |
+| `ADIFF_EDITOR_WAIT` | `1.5` | seconds `adiff e -d` waits after the first VS Code run before opening the rest, so they land in one window |
 | `ADIFF_REX` | `rex` on `PATH` | the rex command |
 | `ADIFF_SESSIONS` | every session | only offer agents in these Rex sessions, separated by `:`, and only scan their repos (for example to keep work and personal sessions apart). The palette action always offers every session |
 

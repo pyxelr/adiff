@@ -411,7 +411,7 @@ repo "$two"
 echo b >"$two/b.txt" && git -C "$two" add b.txt && git -C "$two" commit -qm "b"
 echo changed >>"$two/a.txt"; echo changed >>"$two/b.txt"
 rm -f "$tmp/code.calls"
-ADIFF_EDITOR="$tmp/codebin/code" "$adiff" e -d "$two" >/dev/null 2>&1
+ADIFF_EDITOR_WAIT=0 ADIFF_EDITOR="$tmp/codebin/code" "$adiff" e -d "$two" >/dev/null 2>&1
 if [ "$(wc -l <"$tmp/code.calls" 2>/dev/null | tr -d ' ')" = 2 ]; then ok "a VS Code style editor is run once per file with --diff"; else no "a VS Code style editor is run once per file with --diff" "$(cat "$tmp/code.calls" 2>/dev/null)"; fi
 if grep -qv '^-r --diff [^ ]* [^ ]*$' "$tmp/code.calls" 2>/dev/null; then no "(each call is one pair, reusing the open window)" "$(cat "$tmp/code.calls")"; else ok "(each call is one pair, reusing the open window)"; fi
 if ADIFF_EDITOR=$ed "$adiff" e 99 >/dev/null 2>&1; then no "a number that is not listed is refused" ""; else ok "a number that is not listed is refused"; fi

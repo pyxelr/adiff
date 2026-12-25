@@ -46,6 +46,7 @@
 #   ADIFF_TUICR        the tuicr command (default: the one that ships with adiff, else tuicr on PATH;
 #                      empty: show diffs in delta)
 #   ADIFF_EDITOR       the editor command for "adiff e" (default zed; options allowed, e.g. "code -n")
+#   ADIFF_EDITOR_WAIT  seconds adiff waits after the first VS Code run before the others (default 1.5)
 #   ADIFF_REX          the rex command (default: rex on PATH, used when running inside Rex)
 #   ADIFF_SESSIONS     only offer (and scan the repos of) agents in these Rex sessions, separated by ":"
 
@@ -460,6 +461,8 @@ edit_open() {
         while [ "$i" -lt "${#args[@]}" ]; do
           # -r: every pair goes into the window that is open (or the one the first run opens)
           "${ed[@]}" -r "${args[@]:$i:3}"
+          # a second run that arrives before the first window exists opens a window of its own
+          [ "$i" -eq 0 ] && [ "${#args[@]}" -gt 3 ] && sleep "${ADIFF_EDITOR_WAIT:-1.5}"
           i=$((i + 3))
         done
         return 0
