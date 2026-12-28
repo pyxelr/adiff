@@ -167,6 +167,7 @@ rex.bind("alt+cmd+s", "adiff_send")
 Run `adiff doctor` in a Rex pane. It checks the tools, which tuicr adiff uses, Rex, the Claude Code hook and what the scan finds, and says what to fix:
 
 ```text
+$ adiff doctor
   ok    git
   ok    jq
   ok    fzf
