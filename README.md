@@ -162,6 +162,23 @@ require("adiff_actions")
 rex.bind("alt+cmd+s", "adiff_send")
 ```
 
+### ✅ Check the setup
+
+Run `adiff doctor` in a Rex pane. It checks the tools, which tuicr adiff uses, Rex, the Claude Code hook and what the scan finds, and says what to fix:
+
+```text
+  ok    git
+  ok    jq
+  ok    fzf
+  ok    tuicr: the patched build that ships with adiff (...)
+  ok    Rex: running in it, so the scan and sending reviews to an agent work
+  ok    Claude Code hook: registered on UserPromptSubmit, PreToolUse and PostToolUse
+  ok    scan: 5 folders, 132 repos, 0 s
+  ok    records: 72 in ~/.cache/adiff
+```
+
+It does not check the Rex palette action: press `alt+cmd+s` to try that one.
+
 ## 🚀 Usage
 
 Run these from any folder. Changes are numbered as in `adiff --list`, newest first.
