@@ -55,6 +55,15 @@ It finds changes two ways, and lists both, newest first:
 | The scan | every git repo with uncommitted changes in or below the folder of a pane where an agent runs (Claude Code, Codex, Gemini, Copilot, OpenCode, and others) | a Rex terminal, or folders named in `ADIFF_SCAN_ROOTS` |
 | The hook | each edit Claude Code makes, with an edit count, and for files outside git a per-prompt history (`adiff 2 1` shows what the last prompt changed, `adiff 2 -l` lists the prompts) | `hooks/claude-code.sh` in Claude Code's settings |
 
+How long a change stays in the list:
+
+| Change | Listed |
+| --- | --- |
+| Uncommitted changes in a repo | until they are committed, if the newest is under 30 days old |
+| Commits the agent made | for a day after the last edit Claude Code recorded there (`ADIFF_COMMITTED_HOURS`). A repo only the scan found leaves the list once it is committed |
+| A file outside git | until its Claude Code session has had no prompt or edit for 7 days, when the saved copy is deleted. The versions from its last 10 prompts are kept |
+| Anything the hook recorded | 30 days at most, and only the newest 200 records |
+
 Agents are reached through [Rex](https://www.superlogical.com/rex), the terminal they run in: adiff lists every agent pane in every session, the ones working in the reviewed repo first.
 
 The review itself happens in tuicr: adiff finds the right change to open there, and gets your comments back out to the right agent. With one agent in one repo, tuicr and a paste do nearly the same job. adiff helps most with several agents and repos open at once.
@@ -68,8 +77,7 @@ adiff does not replace these tools. It uses tuicr for the review itself, and the
 | Lists changes from every repo your agents work in, from any folder | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Marks changes you haven't looked at yet | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Diffs files outside git, such as notes and configs ¹ | ✅ | ❌ | ❌ | ❌ | ❌ |
-| Your line comments go back to the agent ² | ✅ | ❌ | ✅ | ✅ | ❌ |
-| The agent needs no skill or prompt for that | ✅ | - | ❌ | ❌ | - |
+| Your line comments go back to the agent ² | ✅ no skill needed | ❌ | ✅ needs a skill | ✅ needs a skill or MCP | ❌ |
 | Agent notes or replies next to the code | ❌ | ❌ | ✅ | ✅ | ❌ |
 | Shows what each prompt changed | outside git only | ❌ | ❌ | ❌ | ✅ |
 | Built into the agent, nothing to install | ❌ | ❌ | ❌ | ❌ | ✅ |
@@ -77,7 +85,7 @@ adiff does not replace these tools. It uses tuicr for the review itself, and the
 | Jujutsu, Mercurial or Sapling | ❌ | ✅ | ✅ | ❌ | ❌ |
 | Browser view | ❌ | ❌ | ✅ | ✅ | ❌ |
 
-✅ supported, ❌ not supported, - does not apply. This reflects each project's own documentation at the time of writing, so check theirs for the latest.
+✅ supported, ❌ not supported. This reflects each project's own documentation at the time of writing, so check theirs for the latest.
 
 1. adiff does this for edits Claude Code makes, through its hook (see [the Claude Code hook](#-the-claude-code-hook-optional)). The others diff against a repo (Hunk can compare two files you name, and Hunk and tuicr can show a patch you pipe in, but neither keeps the old copy for you), and `/diff` does not open outside a git repo.
 2. adiff pastes your comments into the agent's input without pressing Enter. Hunk and agent-diff hand them over through a skill the agent loads (agent-diff also offers an MCP server for Claude Code). tuicr copies them to the clipboard for you to paste. `/diff` has no line comments: its `ask` button attaches a whole file's diff to your next prompt.
