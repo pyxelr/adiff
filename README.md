@@ -2,6 +2,8 @@
 
 **adiff** (agentic diff): review what your coding agents changed, from any directory, and send your comments back to the agent.
 
+> **Needs [Rex](https://www.superlogical.com/rex)** to find your agents and send reviews to them. Without it, adiff still lists what the Claude Code hook recorded and the folders in `ADIFF_SCAN_ROOTS`, and an exported review is saved to a file for you to paste.
+
 [![Release](https://img.shields.io/github/v/release/pyxelr/adiff)](https://github.com/pyxelr/adiff/releases)
 [![License](https://img.shields.io/github/license/pyxelr/adiff)](LICENSE)
 [![tuicr patches](https://img.shields.io/github/actions/workflow/status/pyxelr/adiff/tuicr-patches.yml?label=tuicr%20patches)](https://github.com/pyxelr/adiff/actions/workflows/tuicr-patches.yml)
@@ -43,6 +45,8 @@ flowchart LR
 
 **Check it**
 - 🩺 **Checks its own setup.** `adiff doctor` lists what is missing or drifted: the tools, which tuicr is in use (the stock one has no comment counts, delete button or key hints), Rex, the Claude Code hook, and what the scan finds.
+
+## 🧭 How it works
 
 It finds changes two ways, and lists both, newest first:
 
