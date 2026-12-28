@@ -2,6 +2,8 @@
 
 **adiff** (agentic diff): review what your coding agents changed, from any directory, and send your comments back to the agent.
 
+> **Needs [Rex](https://www.superlogical.com/rex)** to find your agents and send reviews to them. Without it, adiff still lists what the Claude Code hook recorded and the folders in `ADIFF_SCAN_ROOTS`, and an exported review is saved to a file for you to paste.
+
 [![Release](https://img.shields.io/github/v/release/pyxelr/adiff)](https://github.com/pyxelr/adiff/releases)
 [![License](https://img.shields.io/github/license/pyxelr/adiff)](LICENSE)
 [![tuicr patches](https://img.shields.io/github/actions/workflow/status/pyxelr/adiff/tuicr-patches.yml?label=tuicr%20patches)](https://github.com/pyxelr/adiff/actions/workflows/tuicr-patches.yml)
@@ -25,7 +27,7 @@ flowchart LR
 - 📂 **Opens the latest change, from any folder.** No `cd` first: `adiff` finds the most recent change across every repo an agent works in.
   - A git repo shows its uncommitted changes, staged or not, new files included.
   - If the agent already committed them, adiff shows those commits instead (for a day after its last edit, see `ADIFF_COMMITTED_HOURS`).
-- 📝 **Covers files outside git.** For a note or config that no repo tracks, the Claude Code hook saves the file before the agent edits it, so you still get a diff. It also keeps a version per prompt.
+- 📝 **Covers files outside git.** Git diffs need a repo. For a file no repo tracks, such as a note or a config, adiff keeps its own copy instead: the Claude Code hook saves the file just before Claude first edits it, and adiff diffs against that copy. It also keeps a version per prompt. This works only for edits Claude Code makes, not for other agents or your own edits.
 - 🆕 **Marks what is new.** A `*` in the list is a change you have not opened since it last changed.
 
 **Review it**
@@ -39,10 +41,12 @@ flowchart LR
 
 **Keep it tidy**
 - 🧹 **Starts clean each time.** Once a review is sent, adiff clears its comments in tuicr, keeping the files you marked reviewed.
-- 🗑️ **Lets you clear things by hand.** Mark changes seen, drop saved comments, remove a row, or reset a note's baseline (see Usage).
+- 🗑️ **Lets you clear things by hand.** Mark changes seen, drop saved comments, remove a row, or make a file's current content its new baseline (see Usage).
 
 **Check it**
 - 🩺 **Checks its own setup.** `adiff doctor` lists what is missing or drifted: the tools, which tuicr is in use (the stock one has no comment counts, delete button or key hints), Rex, the Claude Code hook, and what the scan finds.
+
+## 🧭 How it works
 
 It finds changes two ways, and lists both, newest first:
 
@@ -50,6 +54,15 @@ It finds changes two ways, and lists both, newest first:
 | --- | --- | --- |
 | The scan | every git repo with uncommitted changes in or below the folder of a pane where an agent runs (Claude Code, Codex, Gemini, Copilot, OpenCode, and others) | a Rex terminal, or folders named in `ADIFF_SCAN_ROOTS` |
 | The hook | each edit Claude Code makes, with an edit count, and for files outside git a per-prompt history (`adiff 2 1` shows what the last prompt changed, `adiff 2 -l` lists the prompts) | `hooks/claude-code.sh` in Claude Code's settings |
+
+How long a change stays in the list:
+
+| Change | Listed |
+| --- | --- |
+| Uncommitted changes in a repo | until they are committed, if the newest is under 30 days old |
+| Commits the agent made | for a day after the last edit Claude Code recorded there (`ADIFF_COMMITTED_HOURS`). A repo only the scan found leaves the list once it is committed |
+| A file outside git | until its Claude Code session has had no prompt or edit for 7 days, when the saved copy is deleted. The versions from its last 10 prompts are kept |
+| Anything the hook recorded | 30 days at most, and only the newest 200 records |
 
 Agents are reached through [Rex](https://www.superlogical.com/rex), the terminal they run in: adiff lists every agent pane in every session, the ones working in the reviewed repo first.
 
@@ -59,19 +72,25 @@ The review itself happens in tuicr: adiff finds the right change to open there, 
 
 adiff does not replace these tools. It uses tuicr for the review itself, and the others are good at different things.
 
-| | adiff | [tuicr](https://tuicr.dev) | [Hunk](https://github.com/modem-dev/hunk) | [agent-diff](https://github.com/Newbie012/agent-diff) |
-| --- | :---: | :---: | :---: | :---: |
-| Finds what an agent changed, in any repo or folder | ✅ | ❌ | ❌ | ❌ |
-| Works with any agent, no skill or prompt needed | ✅ | ✅ | ❌ | ❌ |
-| Notes and configs outside git (Claude Code hook) | ✅ | ❌ | ❌ | ❌ |
-| Marks changes you haven't looked at yet | ✅ | ❌ | ❌ | ❌ |
-| Your comments go back to the agent | ✅ | ❌ | ✅ | ✅ |
-| Agent notes or replies next to the code | ❌ | ❌ | ✅ | ✅ |
-| Pull request review | ❌ | ✅ | ✅ | ✅ |
-| Jujutsu, Mercurial or Sapling | ❌ | ✅ | ✅ | ❌ |
-| Browser view | ❌ | ❌ | ✅ | ✅ |
+| | adiff | [tuicr](https://tuicr.dev) | [Hunk](https://github.com/modem-dev/hunk) | [agent-diff](https://github.com/Newbie012/agent-diff) | [Claude Code `/diff`](https://code.claude.com/docs/en/interactive-mode#review-changes-with-%2Fdiff) |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| Lists changes from every repo your agents work in, from any folder | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Marks changes you haven't looked at yet | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Diffs files outside git, such as notes and configs ¹ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Your line comments go back to the agent ² | ✅ no skill needed | ❌ | ✅ needs a skill | ✅ needs a skill or MCP | ❌ |
+| Agent notes or replies next to the code | ❌ | ❌ | ✅ | ✅ | ❌ |
+| Shows what each prompt changed | outside git only | ❌ | ❌ | ❌ | ✅ |
+| Built into the agent, nothing to install | ❌ | ❌ | ❌ | ❌ | ✅ |
+| Pull request review | ❌ | ✅ | ✅ | ✅ | ❌ |
+| Jujutsu, Mercurial or Sapling | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Browser view | ❌ | ❌ | ✅ | ✅ | ❌ |
 
-✅ supported, ❌ not supported. This reflects each project's own documentation at the time of writing, so check theirs for the latest. How the comments get back differs: adiff pastes them into the agent's input without pressing Enter, while Hunk and agent-diff hand them over through a session the agent reads with its skill.
+✅ supported, ❌ not supported. This reflects each project's own documentation at the time of writing, so check theirs for the latest.
+
+1. adiff does this for edits Claude Code makes, through its hook (see [the Claude Code hook](#-the-claude-code-hook-optional)). The others diff against a repo (Hunk can compare two files you name, and Hunk and tuicr can show a patch you pipe in, but neither keeps the old copy for you), and `/diff` does not open outside a git repo.
+2. adiff pastes your comments into the agent's input without pressing Enter. Hunk and agent-diff hand them over through a skill the agent loads (agent-diff also offers an MCP server for Claude Code). tuicr copies them to the clipboard for you to paste. `/diff` has no line comments: its `ask` button attaches a whole file's diff to your next prompt.
+
+**adiff or `/diff`?** `/diff` is the quickest look at what one Claude Code session changed in its repo, and it updates as Claude works. adiff is for several agents (any of them, not only Claude Code) across several repos, when you want to comment on lines and send the review to the right one.
 
 ## 📦 Install
 
@@ -101,8 +120,10 @@ In the steps below, use `~/src/adiff` in place of `/opt/homebrew/opt/adiff/libex
 
 Without the hook, adiff finds changes by scanning the git repos agents work in. With it, every edit Claude Code makes is recorded the moment it happens, which adds:
 
-- **Files outside git.** The hook saves a file before Claude first edits it, so a note or config that no repo tracks still gets a diff.
+- **Files outside git.** The hook saves a copy of a file just before Claude first edits it. adiff diffs against that copy, so a note or config that no repo tracks still gets a diff.
 - **Per-prompt history for those files.** Each prompt's edits are kept apart: `adiff 2 1` shows only what the last prompt changed in that file.
+
+The hook is a Claude Code feature, so these extras cover only Claude Code's edits. Other agents are still found by the scan, in git repos.
 - **Changes the scan can't see.** An agent running outside Rex, or in a folder the scan doesn't cover, still has its changes listed, each with how many edits it took. (Sending comments back still goes through Rex.)
 
 Add to `~/.claude/settings.json` (on an Intel Mac, `/usr/local` replaces `/opt/homebrew`):
@@ -141,6 +162,24 @@ require("adiff_actions")
 rex.bind("alt+cmd+s", "adiff_send")
 ```
 
+### ✅ Check the setup
+
+Run `adiff doctor` in a Rex pane. It checks the tools, which tuicr adiff uses, Rex, the Claude Code hook and what the scan finds, and says what to fix:
+
+```text
+$ adiff doctor
+  ok    git
+  ok    jq
+  ok    fzf
+  ok    tuicr: the patched build that ships with adiff (...)
+  ok    Rex: running in it, so the scan and sending reviews to an agent work
+  ok    Claude Code hook: registered on UserPromptSubmit, PreToolUse and PostToolUse
+  ok    scan: 5 folders, 132 repos, 0 s
+  ok    records: 72 in ~/.cache/adiff
+```
+
+It does not check the Rex palette action: press `alt+cmd+s` to try that one.
+
 ## 🚀 Usage
 
 Run these from any folder. Changes are numbered as in `adiff --list`, newest first.
@@ -148,7 +187,7 @@ Run these from any folder. Changes are numbered as in `adiff --list`, newest fir
 ```sh
 adiff              # open the most recent change in tuicr
 adiff 2            # the second most recent
-adiff ~/notes/a.md # a git repo, a path inside one, or a snapshotted file
+adiff ~/notes/a.md # a git repo, a path inside one, or a file outside git the hook saved
 adiff -l           # pick from a list with fzf
 adiff --list       # print the list (a * marks one you have not opened since it changed)
 adiff --list --json  # the same as one JSON object per line, for scripts
@@ -158,13 +197,15 @@ In tuicr, comment on a line with `c` then Enter, export with `y`, and pick the a
 
 | Command | What it does |
 | --- | --- |
-| `adiff <n> <k>` / `adiff <n> -l` | a note's change from the k-th most recent prompt / list those prompts |
-| `adiff e [n]` (or `edit`), `adiff e -r [n]`, `adiff e -d [n]` | open change n (default 1) in your editor: the repo's changed files (or the files of the commits the agent made, when it already committed), the repo folder when there are none or over 30, or the note; `-r` opens the whole repo instead, `-d` a diff view of each changed file in Zed or VS Code (and its forks): it runs `--diff <old> <new>`, once for all files in Zed and once per file in VS Code; the old copies are kept for a day |
+| `adiff <n> <k>` / `adiff <n> -l` | for a file outside git: what the k-th most recent prompt changed / list those prompts |
+| `adiff e [n]` (or `edit`) | open change n (default 1) in your editor: the repo's changed files (or the files of the agent's commits, if it already committed), the repo folder when there are none or over 30, or the file outside git |
+| `adiff e -r [n]` | open the whole repo instead |
+| `adiff e -d [n]` | open a diff view of each changed file, in Zed or VS Code (and its forks), with `--diff <old> <new>`: once for all files in Zed, once per file in VS Code. The old copies are kept for a day |
 | `adiff -c [n]` | open a repo with tuicr's commit list |
 | `adiff seen [-y]` / `adiff seen <n>` | mark all / one change as seen (`ctrl-s` in `adiff -l`) |
 | `adiff clear <n>` / `adiff clear all` | drop the comments tuicr saved for one / every listed repo |
 | `adiff rm <n>` / `adiff rm all` | remove a change / all of them from the list |
-| `adiff reset <n>` / `adiff reset all` | make a note's current content its new baseline |
+| `adiff reset <n>` / `adiff reset all` | for a file outside git: make its current content the new baseline, so the next diff starts from here |
 | `adiff agents` | list the agent panes a review can go to (`--json` for scripts) |
 | `adiff send` | paste text (stdin, else the clipboard) into an agent you pick |
 | `adiff doctor` | check the setup |
